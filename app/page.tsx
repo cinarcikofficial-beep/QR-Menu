@@ -66,7 +66,7 @@ export default function MusteriMenusu() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 pb-12">
+    <div className="min-h-screen bg-slate-50 text-slate-800 pb-12 transition-all">
       <div className="text-center py-6 bg-white shadow-sm space-y-2">
         {ayarlar?.logo_url && <img src={ayarlar.logo_url} alt="Logo" className="h-16 mx-auto object-contain" />}
         <h1 className="text-2xl font-black uppercase text-slate-900">{ayarlar?.restoran_adi || 'Barlas Cafe'}</h1>
@@ -81,7 +81,7 @@ export default function MusteriMenusu() {
           </div>
         )}
 
-        <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-none sticky top-0 bg-slate-50/90 backdrop-blur py-2 z-10">
+        <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-none sticky top-0 bg-slate-50/90 py-2 z-10 transition-all">
           <button
             onClick={() => setAktifKategori('TÜMÜ')}
             className={`px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition-all border shrink-0 shadow-sm ${aktifKategori === 'TÜMÜ' ? 'bg-amber-500 border-amber-500 text-white' : 'bg-white border-slate-200 text-slate-600'}`}
@@ -112,7 +112,7 @@ export default function MusteriMenusu() {
 
                 return (
                   <div key={kat.id} className="space-y-4">
-                    <h2 className="text-lg font-black text-slate-800 uppercase tracking-widest border-l-4 border-amber-500 pl-3">
+                    <h2 className="text-lg font-black text-slate-800 uppercase tracking-widest border-l-4 border-amber-500 pl-3 transition-all">
                       {kat.ad}
                     </h2>
                     {kategoriUrunleri.map(urun => <UrunKarti key={urun.id} urun={urun} />)}
@@ -131,26 +131,26 @@ export default function MusteriMenusu() {
 
         {/* İLETİŞİM ALANI */}
         {ayarlar && (
-          <div className="bg-white p-5 rounded-2xl border border-slate-100 text-center space-y-3 shadow-sm pt-6">
+          <div className="bg-white p-5 rounded-2xl border border-slate-100 text-center space-y-3 shadow-sm pt-6 transition-all">
             <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest block">İletişim & Sosyal Medya</span>
             <div className="flex flex-wrap justify-center gap-2 text-xs font-bold">
                {ayarlar.goster_website && ayarlar.website && (
-                <a href={ayarlar.website.startsWith('http') ? ayarlar.website : `https://${ayarlar.website}`} target="_blank" className="bg-slate-50 border px-4 py-2 rounded-xl text-slate-600">🌐 Web Sitesi</a>
+                <a href={ayarlar.website.startsWith('http') ? ayarlar.website : `https://${ayarlar.website}`} target="_blank" className="bg-slate-50 border px-4 py-2 rounded-xl text-slate-600 transition-colors">🌐 Web Sitesi</a>
                )}
                {ayarlar.goster_instagram && ayarlar.instagram && (
-                <a href={ayarlar.instagram.startsWith('http') ? ayarlar.instagram : `https://${ayarlar.instagram}`} target="_blank" className="bg-slate-50 border px-4 py-2 rounded-xl text-slate-600">📸 Instagram</a>
+                <a href={ayarlar.instagram.startsWith('http') ? ayarlar.instagram : `https://${ayarlar.instagram}`} target="_blank" className="bg-slate-50 border px-4 py-2 rounded-xl text-slate-600 transition-colors">📸 Instagram</a>
                )}
                {ayarlar.goster_facebook && ayarlar.facebook && (
-                <a href={ayarlar.facebook.startsWith('http') ? ayarlar.facebook : `https://${ayarlar.facebook}`} target="_blank" className="bg-slate-50 border px-4 py-2 rounded-xl text-slate-600">🔵 Facebook</a>
+                <a href={ayarlar.facebook.startsWith('http') ? ayarlar.facebook : `https://${ayarlar.facebook}`} target="_blank" className="bg-slate-50 border px-4 py-2 rounded-xl text-slate-600 transition-colors">🔵 Facebook</a>
                )}
                {ayarlar.goster_location && ayarlar.location && (
-                <a href={ayarlar.location.startsWith('http') ? ayarlar.location : `https://${ayarlar.location}`} target="_blank" className="bg-slate-50 border px-4 py-2 rounded-xl text-slate-600">📍 Yol Tarifi</a>
+                <a href={ayarlar.location.startsWith('http') ? ayarlar.location : `https://${ayarlar.location}`} target="_blank" className="bg-slate-50 border px-4 py-2 rounded-xl text-slate-600 transition-colors">📍 Yol Tarifi</a>
                )}
             </div>
             
             {/* Adres Bölümü */}
             {ayarlar.goster_adress && ayarlar.adress && (
-              <div className="border-t border-slate-100 pt-4 mt-2">
+              <div className="border-t border-slate-100 pt-4 mt-2 transition-all">
                 <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Adresimiz</p>
                 <p className="text-xs font-bold text-slate-600">{ayarlar.adress}</p>
               </div>
@@ -159,9 +159,56 @@ export default function MusteriMenusu() {
         )}
       </div>
 
+      {/* POP-UP MODAL ALANI - DÜZELTİLDİ VE LOKALE UYGUNLAŞTIRILDI */}
       {seciliDetayUrun && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-fade-in" onClick={() => setSeciliDetayUrun(null)}>
-           {/* Modal içeriği */}
+        <div 
+          className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-[9999] transition-opacity" 
+          onClick={() => setSeciliDetayUrun(null)}
+        >
+          <div 
+            className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-3xl relative border border-slate-200 flex flex-col max-h-[90vh] transition-all"
+            onClick={(e) => e.stopPropagation()} // Modal içine tıklayınca kapanmasını önler
+          >
+            {/* Kapatma Butonu */}
+            <button 
+              onClick={() => setSeciliDetayUrun(null)}
+              className="absolute top-4 right-4 bg-slate-100 hover:bg-slate-200 text-slate-700 w-9 h-9 rounded-full flex items-center justify-center shadow-lg transition-colors z-20 font-bold"
+            >
+              ✕
+            </button>
+
+            {/* Ürün Bilgileri (Büyük Resim En Üstte) shrink-0 ekleyerek kutuyu koruduk */}
+            <div className="w-full h-[40vh] bg-slate-50 relative shrink-0 border-b border-slate-100">
+              {seciliDetayUrun.resim_url ? (
+                <img src={seciliDetayUrun.resim_url} alt={seciliDetayUrun.ad} className="w-full h-full object-cover" />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-7xl">🍽️</div>
+              )}
+            </div>
+
+            <div className="p-8 overflow-y-auto space-y-5">
+              {/* Ad ve Fiyat Yan Yana */}
+              <div className="flex justify-between items-start gap-5">
+                <h3 className="text-2xl font-black text-slate-950 uppercase tracking-tight leading-none transition-all">{seciliDetayUrun.ad}</h3>
+                <span className="font-mono text-xl font-black text-amber-600 shrink-0 bg-amber-100 px-5 py-2 rounded-2xl border border-amber-200 transition-all">{seciliDetayUrun.fiyat} TL</span>
+              </div>
+
+              {/* Açıklama Kutusu */}
+              {seciliDetayUrun.aciklama && (
+                <p className="text-sm text-slate-600 font-semibold leading-relaxed bg-slate-50 p-5 rounded-xl border border-slate-100 transition-all">{seciliDetayUrun.aciklama}</p>
+              )}
+
+              {/* Stok Durumu */}
+              {!seciliDetayUrun.stokta && (
+                <div className="bg-red-50 border-2 border-red-200 rounded-2xl p-5 text-center mt-3 shadow-inner transition-all">
+                  <span className="text-red-800 font-black text-xs uppercase tracking-widest block">
+                    BU ÜRÜN GEÇİCİ OLARAK SEVİS DIŞIDIR
+                  </span>
+                  <span className="text-red-500 text-xs mt-1 block">Anlayışınız için teşekkür ederiz.</span>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

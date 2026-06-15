@@ -1,7 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  // Eski ayarların
+  // Mevcut ayarlarınız
   allowedDevOrigins: ['192.168.1.118', 'localhost:3000', '192.168.1.15'],
   logging: {
     fetches: {
@@ -9,12 +9,9 @@ const nextConfig: NextConfig = {
     },
   },
   
-  // TypeScript ve ESLint hatalarını yok say (Build hatası almamak için)
+  // TypeScript hatalarını yok say
   typescript: {
     ignoreBuildErrors: true,
-  },
-  eslint: {
-    ignoreDuringBuilds: true,
   },
 };
 
