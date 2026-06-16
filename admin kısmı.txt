@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
+import Link from 'next/link';
 
 export default function AdminPaneli() {
   const router = useRouter();
@@ -39,14 +40,15 @@ export default function AdminPaneli() {
   const [yeniKategoriAd, setYeniKategoriAd] = useState('');
   const [duzenlenenKategori, setDuzenlenenKategori] = useState<any | null>(null);
 
-  // ÜRÜN STATE'LERİ
+  // ÜRÜN STATE'LERİ (stok -> stokta olarak güncellendi)
   const [yeniUrun, setYeniUrun] = useState({
     ad: '',
     fiyat: '',
     katagori: '',
     resim_url: '',
     aciklama: '',
-    sira: 0 // Yeni ürün için varsayılan sıra
+    sira: 0,
+    stokta: true
   });
   const [duzenlenenUrun, setDuzenlenenUrun] = useState<any | null>(null);
 
@@ -84,7 +86,6 @@ export default function AdminPaneli() {
       const { data: katData } = await supabase.from('kategoriler').select('*').order('sira', { ascending: true });
       if (katData) setKategoriler(katData);
 
-      // Ürünler veritabanından 'sira' sütununa göre küçükten büyüğe sıralı gelir
       const { data: urunData } = await supabase.from('urunler').select('*').order('sira', { ascending: true });
       if (urunData) setUrunler(urunData);
     } catch (error) {
@@ -93,14 +94,12 @@ export default function AdminPaneli() {
     setLoading(false);
   };
 
-  // 🖼️ RESTORAN LOGOSU YÜKLEME (DOĞRUDAN 'menu-resimleri' BUCKET'INA GİDER)
+  // 🖼️ RESTORAN LOGOSU YÜKLEME
   const logoYukle = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
     
     const file = files[0];
-    if (!file || !file.name) return;
-
     setLogoYukleniyor(true);
     try {
       const dosyaAdiParcalari = file.name.split('.');
@@ -117,7 +116,6 @@ export default function AdminPaneli() {
 
       if (publicUrlData?.publicUrl) {
         const guncelUrl = `${publicUrlData.publicUrl}?t=${Date.now()}`;
-        
         setAyarlar(prev => ({ ...prev, logo_url: guncelUrl }));
 
         const { error: dbError } = await supabase
@@ -126,7 +124,6 @@ export default function AdminPaneli() {
           .eq('id', 1);
 
         if (dbError) throw dbError;
-
         alert('Restoran logosu başarıyla güncellendi!');
       }
     } catch (error: any) {
@@ -138,14 +135,12 @@ export default function AdminPaneli() {
     }
   };
 
-  // 🍔 ÜRÜNLER İÇİN RESMİ 'menu-resimleri' BUCKET'INA YÜKLEME FONKSİYONU
+  // 🍔 ÜRÜNLER İÇİN RESİM YÜKLEME
   const urunResmiYukle = async (e: React.ChangeEvent<HTMLInputElement>, mod: 'yeni' | 'duzenle') => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
     const file = files[0];
-    if (!file || !file.name) return;
-
     setUrunResimYukleniyor(true);
     try {
       const dosyaAdiParcalari = file.name.split('.');
@@ -162,13 +157,12 @@ export default function AdminPaneli() {
 
       if (publicUrlData?.publicUrl) {
         const urunGorselUrl = publicUrlData.publicUrl;
-        
         if (mod === 'yeni') {
           setYeniUrun(prev => ({ ...prev, resim_url: urunGorselUrl }));
         } else if (mod === 'duzenle' && duzenlenenUrun) {
           setDuzenlenenUrun(prev => ({ ...prev, resim_url: urunGorselUrl }));
         }
-        alert('Ürün resmi yüklendi! Alt kısımdan ekleme veya kaydetme işlemini tamamlayabilirsiniz.');
+        alert('Ürün resmi yüklendi!');
       }
     } catch (error: any) {
       console.error('Ürün resmi yükleme hatası:', error);
@@ -178,7 +172,7 @@ export default function AdminPaneli() {
     }
   };
 
-  // 💾 METİNSEL GENEL AYARLARI KAYDETME
+  // 💾 GENEL AYARLARI KAYDETME
   const ayarKaydet = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -207,37 +201,46 @@ export default function AdminPaneli() {
     }
   };
 
-  const kategoriGuncelle = async (e: React.FormEvent) => {
+ const kategoriGuncelle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!duzenlenenKategori.ad.trim()) return;
     try {
-      const { error } = await supabase.from('kategoriler').update({
-        ad: duzenlenenKategori.ad.toUpperCase(),
+      // 1. Güncelleme yapılmadan önce kategorinin şu anki (eski) adını hafızaya alalım
+      const eskiKategori = kategoriler.find(k => k.id === duzenlenenKategori.id);
+      const eskiAd = eskiKategori?.ad;
+      const yeniAd = duzenlenenKategori.ad.toUpperCase();
+
+      // 2. Kategoriler tablosunda ismi ve sırayı güncelleyelim
+      const { error: katError } = await supabase.from('kategoriler').update({
+        ad: yeniAd,
         sira: parseInt(duzenlenenKategori.sira) || 0
       }).eq('id', duzenlenenKategori.id);
 
-      if (error) throw error;
+      if (katError) throw katError;
+
+      // 3. EĞER KATEGORİ ADI DEĞİŞTİYSE: 
+      // Ürünler tablosunda eski kategori adına sahip tüm ürünleri yeni adla güncelleyelim (İlişkiyi korumak için)
+      if (eskiAd && eskiAd !== yeniAd) {
+        const { error: urunError } = await supabase
+          .from('urunler')
+          .update({ katagori: yeniAd }) // Veritabanındaki kolon adın 'katagori' olduğu için aynen korundu
+          .eq('katagori', eskiAd);
+        
+        if (urunError) throw urunError;
+      }
+
       setDuzenlenenKategori(null);
-      veriGetir();
+      await veriGetir(); // Listeleri yenile
+      alert('Kategori ve bağlı tüm ürünler başarıyla güncellendi!');
     } catch (error) {
       console.error(error);
       alert('Kategori güncellenirken hata oluştu.');
     }
   };
 
-  const kategoriSil = async (id: number) => {
-    if (!confirm('Bu kategoriyi silmek istediğinize emin misiniz?')) return;
-    try {
-      const { error = null } = await supabase.from('kategoriler').delete().eq('id', id);
-      if (error) throw error;
-      veriGetir();
-    } catch (error) {
-      console.error(error);
-      alert('Kategori silinirken hata oluştu.');
-    }
-  };
 
-  // 📦 ÜRÜN İŞLEMLERİ
+
+  // 📦 ÜRÜN İŞLEMLERİ (stokta kolonuna uyarlandı)
   const urunEkle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!yeniUrun.ad || !yeniUrun.fiyat || !yeniUrun.katagori) {
@@ -251,10 +254,11 @@ export default function AdminPaneli() {
         katagori: yeniUrun.katagori,
         resim_url: yeniUrun.resim_url,
         aciklama: yeniUrun.aciklama,
-        sira: parseInt(yeniUrun.sira.toString()) || 0 // Girilen sıra değerini kaydeder
+        sira: parseInt(yeniUrun.sira.toString()) || 0,
+        stokta: yeniUrun.stokta
       }]);
       if (error) throw error;
-      setYeniUrun({ ad: '', fiyat: '', katagori: '', resim_url: '', aciklama: '', sira: 0 });
+      setYeniUrun({ ad: '', fiyat: '', katagori: '', resim_url: '', aciklama: '', sira: 0, stokta: true });
       veriGetir();
       alert('Yeni ürün başarıyla menüye eklendi!');
     } catch (error) {
@@ -284,7 +288,8 @@ export default function AdminPaneli() {
         katagori: duzenlenenUrun.katagori,
         resim_url: duzenlenenUrun.resim_url,
         aciklama: duzenlenenUrun.aciklama,
-        sira: parseInt(duzenlenenUrun.sira.toString()) || 0 // Güncellenen sıra değerini kaydeder
+        sira: parseInt(duzenlenenUrun.sira.toString()) || 0,
+        stokta: duzenlenenUrun.stokta
       }).eq('id', duzenlenenUrun.id);
 
       if (error) throw error;
@@ -322,11 +327,20 @@ export default function AdminPaneli() {
           <span className="text-xl">⚙️</span>
           <h1 className="text-lg font-black uppercase text-slate-900">Yönetim Paneli</h1>
         </div>
+
+        <Link 
+          href="/" 
+          target="_blank" 
+          className="bg-slate-800 hover:bg-slate-900 text-white px-4 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-1 shadow-sm"
+        >
+          🌐 Müşteri Ekranına Git
+        </Link>
+
         <button
           onClick={() => {
             localStorage.clear();
             sessionStorage.clear();
-            window.location.href = '/login';
+            router.push('/login');
           }}
           className="bg-red-500 hover:bg-red-600 text-white font-bold text-xs px-4 py-2 rounded-xl transition-all shadow-sm"
         >
@@ -363,16 +377,13 @@ export default function AdminPaneli() {
               </div>
             </div>
 
-            {/* RESİM SEÇEREK LOGO BELİRLEME BÖLÜMÜ */}
             <div className="space-y-2 bg-slate-50 p-3 rounded-xl border">
               <label className="text-xs font-black text-slate-600 uppercase block">Restoran Logosu (Resim Seç)</label>
-              
               {ayarlar.logo_url && ayarlar.logo_url.startsWith('http') && (
                 <div className="w-20 h-20 bg-white border rounded-xl overflow-hidden mb-2 flex items-center justify-center">
                   <img src={ayarlar.logo_url} className="w-full h-full object-contain p-1" />
                 </div>
               )}
-
               <input 
                 type="file" 
                 accept="image/*" 
@@ -380,66 +391,61 @@ export default function AdminPaneli() {
                 className="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-black file:bg-amber-100 file:text-amber-700 hover:file:bg-amber-200 cursor-pointer"
                 disabled={logoYukleniyor}
               />
-              {logoYukleniyor && <p className="text-[10px] text-amber-600 font-bold animate-pulse">Logo yükleniyor ve doğrudan kaydediliyor...</p>}
             </div>
 
-            {/* SOSYAL MEDYA PANELİ VE TOGGLE BUTONLARI */}
+            {/* SOSYAL MEDYA PANELİ */}
             <div className="border-t pt-2 space-y-3">
               <h4 className="text-[10px] font-black uppercase text-slate-400 tracking-wider">🔗 Canlı mönü gösterim tercihleri</h4>
               
-              {/* Instagram */}
               <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
                 <div className="flex justify-between items-center">
                   <label className="text-[11px] font-black text-slate-600 uppercase">Instagram</label>
                   <button 
                     type="button"
                     onClick={() => setAyarlar({...ayarlar, goster_instagram: !ayarlar.goster_instagram})}
-                    className={`text-[9px] font-black px-2 py-0.5 rounded uppercase transition-all ${ayarlar.goster_instagram ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
+                    className={`text-[9px] font-black px-2 py-0.5 rounded uppercase ${ayarlar.goster_instagram ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
                   >
                     {ayarlar.goster_instagram ? 'AÇIK' : 'GİZLİ'}
                   </button>
                 </div>
-                <input type="text" value={ayarlar.instagram || ''} onChange={e => setAyarlar({...ayarlar, instagram: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs" placeholder="www.instagram.com/..." />
+                <input type="text" value={ayarlar.instagram || ''} onChange={e => setAyarlar({...ayarlar, instagram: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs" />
               </div>
 
-              {/* Facebook */}
               <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
                 <div className="flex justify-between items-center">
                   <label className="text-[11px] font-black text-slate-600 uppercase">Facebook</label>
                   <button 
                     type="button"
                     onClick={() => setAyarlar({...ayarlar, goster_facebook: !ayarlar.goster_facebook})}
-                    className={`text-[9px] font-black px-2 py-0.5 rounded uppercase transition-all ${ayarlar.goster_facebook ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
+                    className={`text-[9px] font-black px-2 py-0.5 rounded uppercase ${ayarlar.goster_facebook ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
                   >
                     {ayarlar.goster_facebook ? 'AÇIK' : 'GİZLİ'}
                   </button>
                 </div>
-                <input type="text" value={ayarlar.facebook || ''} onChange={e => setAyarlar({...ayarlar, facebook: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs" placeholder="www.facebook.com/..." />
+                <input type="text" value={ayarlar.facebook || ''} onChange={e => setAyarlar({...ayarlar, facebook: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs" />
               </div>
 
-              {/* Web Sitesi */}
               <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
                 <div className="flex justify-between items-center">
                   <label className="text-[11px] font-black text-slate-600 uppercase">Web Sitesi</label>
                   <button 
                     type="button"
                     onClick={() => setAyarlar({...ayarlar, goster_website: !ayarlar.goster_website})}
-                    className={`text-[9px] font-black px-2 py-0.5 rounded uppercase transition-all ${ayarlar.goster_website ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
+                    className={`text-[9px] font-black px-2 py-0.5 rounded uppercase ${ayarlar.goster_website ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
                   >
                     {ayarlar.goster_website ? 'AÇIK' : 'GİZLİ'}
                   </button>
                 </div>
-                <input type="text" value={ayarlar.website || ''} onChange={e => setAyarlar({...ayarlar, website: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs" placeholder="https://..." />
+                <input type="text" value={ayarlar.website || ''} onChange={e => setAyarlar({...ayarlar, website: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs" />
               </div>
 
-              {/* Konum Linki */}
               <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
                 <div className="flex justify-between items-center">
                   <label className="text-[11px] font-black text-slate-600 uppercase">Harita Konum Linki</label>
                   <button 
                     type="button"
                     onClick={() => setAyarlar({...ayarlar, goster_location: !ayarlar.goster_location})}
-                    className={`text-[9px] font-black px-2 py-0.5 rounded uppercase transition-all ${ayarlar.goster_location ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
+                    className={`text-[9px] font-black px-2 py-0.5 rounded uppercase ${ayarlar.goster_location ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
                   >
                     {ayarlar.goster_location ? 'AÇIK' : 'GİZLİ'}
                   </button>
@@ -447,19 +453,18 @@ export default function AdminPaneli() {
                 <input type="text" value={ayarlar.location || ''} onChange={e => setAyarlar({...ayarlar, location: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs" />
               </div>
 
-              {/* Açık Adres */}
               <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
                 <div className="flex justify-between items-center">
                   <label className="text-[11px] font-black text-slate-600 uppercase">Açık Adres Metni</label>
                   <button 
                     type="button"
                     onClick={() => setAyarlar({...ayarlar, goster_adress: !ayarlar.goster_adress})}
-                    className={`text-[9px] font-black px-2 py-0.5 rounded uppercase transition-all ${ayarlar.goster_adress ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
+                    className={`text-[9px] font-black px-2 py-0.5 rounded uppercase ${ayarlar.goster_adress ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
                   >
                     {ayarlar.goster_adress ? 'AÇIK' : 'GİZLİ'}
                   </button>
                 </div>
-                <input type="text" value={ayarlar.adress || ''} onChange={e => setAyarlar({...ayarlar, adress: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs font-semibold" placeholder="Ataşehir - İstanbul" />
+                <input type="text" value={ayarlar.adress || ''} onChange={e => setAyarlar({...ayarlar, adress: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs font-semibold" />
               </div>
             </div>
 
@@ -468,10 +473,9 @@ export default function AdminPaneli() {
             </button>
           </form>
 
-          {/* KATEGORİ LİSTELEME VE EKLEME */}
+          {/* KATEGORİ YÖNETİMİ */}
           <div className="bg-white p-6 rounded-2xl shadow-sm space-y-4">
             <h3 className="font-black text-sm uppercase border-b pb-2 flex items-center gap-2">📁 Kategori Yönetimi</h3>
-            
             <form onSubmit={kategoriEkle} className="flex gap-2">
               <input 
                 type="text" 
@@ -541,8 +545,17 @@ export default function AdminPaneli() {
                       <div className="flex items-center gap-2 mt-0.5">
                         <span className="text-xs text-amber-600 font-bold">{urun.fiyat} TL</span>
                         <span className="bg-slate-100 text-slate-500 font-black text-[9px] px-1.5 py-0.5 rounded uppercase">{urun.katagori}</span>
-                        {/* 🌟 LİSTEDE SIRA NUMARASI GÖSTERGESİ */}
-                        <span className="bg-blue-50 text-blue-600 font-black text-[9px] px-1.5 py-0.5 rounded uppercase">Sıra: {urun.sira ?? 0}</span>
+                        
+                        {/* urun.stokta kontrolü */}
+                        {urun.stokta === false ? (
+                          <span className="bg-red-100 text-red-600 font-black text-[9px] px-2 py-0.5 rounded uppercase border border-red-200 tracking-wide animate-pulse">
+                            🚨 STOKTA YOK
+                          </span>
+                        ) : (
+                          <span className="bg-green-100 text-green-700 font-black text-[9px] px-2 py-0.5 rounded uppercase">
+                            Stokta Var
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -567,16 +580,15 @@ export default function AdminPaneli() {
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-bold text-slate-500 uppercase">Fiyat * (TL)</label>
-                <input type="number" step="0.01" value={yeniUrun.fiyat} onChange={e => setYeniUrun({...yeniUrun, fiyat: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-semibold" placeholder="Örn: 240" />
+                <input type="number" step="0.01" value={yeniUrun.fiyat} onChange={e => setYeniUrun({...yeniUrun, fiyat: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-semibold" />
               </div>
-              {/* 🌟 YENİ ÜRÜN İÇİN SIRA GİRDİSİ */}
               <div className="space-y-1">
                 <label className="text-xs font-bold text-slate-500 uppercase">Sıralama No (Sıra)</label>
-                <input type="number" value={yeniUrun.sira} onChange={e => setYeniUrun({...yeniUrun, sira: parseInt(e.target.value) || 0})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-semibold" placeholder="Örn: 1" />
+                <input type="number" value={yeniUrun.sira} onChange={e => setYeniUrun({...yeniUrun, sira: parseInt(e.target.value) || 0})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-semibold" />
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
               <div className="space-y-1">
                 <label className="text-xs font-bold text-slate-500 uppercase">Kategori Seçimi *</label>
                 <select value={yeniUrun.katagori} onChange={e => setYeniUrun({...yeniUrun, katagori: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-bold text-slate-700">
@@ -585,26 +597,34 @@ export default function AdminPaneli() {
                 </select>
               </div>
               
-              {/* ÜRÜN DOSYA SEÇME ALANI */}
               <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-500 uppercase block">Ürün Görseli (Dosya Seç)</label>
+                <label className="text-xs font-bold text-slate-500 uppercase block">Ürün Görseli</label>
                 <div className="flex items-center gap-2 border bg-slate-50 p-1.5 rounded-xl">
                   <input 
                     type="file" 
                     accept="image/*" 
                     onChange={(e) => urunResmiYukle(e, 'yeni')}
-                    className="w-full text-xs text-slate-500 file:mr-2 file:py-1 file:px-2 file:rounded-lg file:border-0 file:text-[10px] file:font-black file:bg-amber-100 file:text-amber-700 hover:file:bg-amber-200 cursor-pointer"
-                    disabled={urunResimYukleniyor}
+                    className="w-full text-xs text-slate-500 file:mr-2 file:py-1 file:px-2"
                   />
-                  {yeniUrun.resim_url && <span className="text-green-600 text-xs font-bold shrink-0">🟢 Seçildi</span>}
                 </div>
-                {urunResimYukleniyor && <p className="text-[9px] text-amber-600 font-bold animate-pulse">Görsel yükleniyor...</p>}
+              </div>
+
+              {/* yeniUrun.stokta Checkbox alanı */}
+              <div className="flex items-center gap-2 pt-4">
+                <input 
+                  type="checkbox" 
+                  id="yeniUrunStokta"
+                  checked={yeniUrun.stokta} 
+                  onChange={e => setYeniUrun({...yeniUrun, stokta: e.target.checked})} 
+                  className="w-4 h-4 text-amber-500 border-slate-300 rounded cursor-pointer" 
+                />
+                <label htmlFor="yeniUrunStokta" className="text-xs font-black text-slate-700 uppercase cursor-pointer select-none">Ürün Stokta Var</label>
               </div>
             </div>
 
             <div className="space-y-1">
               <label className="text-xs font-bold text-slate-500 uppercase">Ürün Açıklaması</label>
-              <textarea value={yeniUrun.aciklama} onChange={e => setYeniUrun({...yeniUrun, aciklama: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm h-20 font-semibold" placeholder="Ürün detayları..." />
+              <textarea value={yeniUrun.aciklama} onChange={e => setYeniUrun({...yeniUrun, aciklama: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm h-20 font-semibold" />
             </div>
 
             <button type="submit" className="w-full bg-amber-500 hover:bg-amber-600 text-white font-black text-xs py-3 rounded-xl shadow-sm transition-all uppercase tracking-wider">
@@ -615,41 +635,28 @@ export default function AdminPaneli() {
         </div>
       </div>
 
-      {/* 📁 MODAL - KATEGORİ DÜZENLEME */}
+      {/* MODAL - KATEGORİ DÜZENLEME */}
       {duzenlenenKategori && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <form onSubmit={kategoriGuncelle} className="bg-white w-full max-w-md rounded-3xl p-6 shadow-2xl space-y-4">
             <h3 className="text-lg font-black text-slate-900 uppercase border-b pb-2">✏️ Kategoriyi Düzenle</h3>
-            
             <div className="space-y-1">
               <label className="text-xs font-bold text-slate-500 uppercase">Kategori Adı</label>
-              <input 
-                type="text" 
-                value={duzenlenenKategori.ad} 
-                onChange={e => setDuzenlenenKategori({...duzenlenenKategori, ad: e.target.value})} 
-                className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-bold uppercase" 
-              />
+              <input type="text" value={duzenlenenKategori.ad} onChange={e => setDuzenlenenKategori({...duzenlenenKategori, ad: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-bold uppercase" />
             </div>
-
             <div className="space-y-1">
-              <label className="text-xs font-bold text-slate-500 uppercase">Sıralama No (Sira)</label>
-              <input 
-                type="number" 
-                value={duzenlenenKategori.sira || 0} 
-                onChange={e => setDuzenlenenKategori({...duzenlenenKategori, sira: e.target.value})} 
-                className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-bold" 
-              />
+              <label className="text-xs font-bold text-slate-500 uppercase">Sıralama No</label>
+              <input type="number" value={duzenlenenKategori.sira || 0} onChange={e => setDuzenlenenKategori({...duzenlenenKategori, sira: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-bold" />
             </div>
-
             <div className="flex gap-3 pt-2">
-              <button type="button" onClick={() => setDuzenlenenKategori(null)} className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs py-3 rounded-xl transition-all">İPTAL</button>
-              <button type="submit" className="flex-1 bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs py-3 rounded-xl shadow-sm transition-all">GÜNCELLE</button>
+              <button type="button" onClick={() => setDuzenlenenKategori(null)} className="flex-1 bg-slate-100 text-slate-600 font-bold text-xs py-3 rounded-xl">İPTAL</button>
+              <button type="submit" className="flex-1 bg-amber-500 text-white font-bold text-xs py-3 rounded-xl">GÜNCELLE</button>
             </div>
           </form>
         </div>
       )}
 
-      {/* 📦 MODAL - ÜRÜN DÜZENLEME */}
+      {/* MODAL - ÜRÜN DÜZENLEME */}
       {duzenlenenUrun && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <form onSubmit={urunGuncelle} className="bg-white w-full max-w-lg rounded-3xl p-6 shadow-2xl space-y-4 relative">
@@ -671,31 +678,32 @@ export default function AdminPaneli() {
                   {kategoriler.map(k => <option key={k.id} value={k.ad}>{k.ad}</option>)}
                 </select>
               </div>
-              {/* 🌟 DÜZENLEME MODALINDA SIRA DEĞİŞTİRME GİRDİSİ */}
               <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-500 uppercase">Sıralama No (Sıra)</label>
+                <label className="text-xs font-bold text-slate-500 uppercase">Sıralama No</label>
                 <input type="number" value={duzenlenenUrun.sira || 0} onChange={e => setDuzenlenenUrun({...duzenlenenUrun, sira: parseInt(e.target.value) || 0})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-bold" />
               </div>
             </div>
 
-            {/* GÖRSEL SEÇİM ALANI */}
             <div className="space-y-1 bg-slate-50 p-3 rounded-xl border">
               <label className="text-xs font-bold text-slate-500 uppercase block">Ürün Görselini Değiştir</label>
-              
-              {duzenlenenUrun.resim_url && (
-                <div className="w-16 h-16 bg-white border rounded-xl overflow-hidden mb-2 flex items-center justify-center">
-                  <img src={duzenlenenUrun.resim_url} className="w-full h-full object-cover" />
-                </div>
-              )}
-
               <input 
                 type="file" 
                 accept="image/*" 
                 onChange={(e) => urunResmiYukle(e, 'duzenle')}
-                className="w-full text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-black file:bg-amber-100 file:text-amber-700 hover:file:bg-amber-200 cursor-pointer"
-                disabled={urunResimYukleniyor}
+                className="w-full text-xs text-slate-500"
               />
-              {urunResimYukleniyor && <p className="text-[10px] text-amber-600 font-bold animate-pulse">Yeni görsel yükleniyor...</p>}
+            </div>
+
+            {/* duzenlenenUrun.stokta Checkbox alanı */}
+            <div className="space-y-1 flex items-center gap-2 py-2">
+              <input 
+                type="checkbox" 
+                id="duzenleUrunStokta"
+                checked={duzenlenenUrun.stokta ?? false} 
+                onChange={e => setDuzenlenenUrun({...duzenlenenUrun, stokta: e.target.checked})} 
+                className="w-4 h-4 text-amber-500 border-slate-300 rounded cursor-pointer" 
+              />
+              <label htmlFor="duzenleUrunStokta" className="text-xs font-black text-slate-700 uppercase cursor-pointer select-none">Ürün Stokta Var (Müşteriye Göster)</label>
             </div>
 
             <div className="space-y-1">
@@ -704,8 +712,8 @@ export default function AdminPaneli() {
             </div>
 
             <div className="flex gap-3 pt-2">
-              <button type="button" onClick={() => setDuzenlenenUrun(null)} className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs py-3 rounded-xl transition-all">İPTAL</button>
-              <button type="submit" className="flex-1 bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs py-3 rounded-xl shadow-sm transition-all">DEĞİŞİKLİKLERİ KAYDET</button>
+              <button type="button" onClick={() => setDuzenlenenUrun(null)} className="flex-1 bg-slate-100 text-slate-600 font-bold text-xs py-3 rounded-xl">İPTAL</button>
+              <button type="submit" className="flex-1 bg-amber-500 text-white font-bold text-xs py-3 rounded-xl">DEĞİŞİKLİKLERİ KAYDET</button>
             </div>
           </form>
         </div>
@@ -715,14 +723,17 @@ export default function AdminPaneli() {
       {seciliDetayUrun && !duzenlenenUrun && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" onClick={() => setSeciliDetayUrun(null)}>
           <div className="bg-white w-full max-w-md rounded-3xl overflow-hidden shadow-2xl relative" onClick={e => e.stopPropagation()}>
-            <button type="button" onClick={() => setSeciliDetayUrun(null)} className="absolute top-3 right-3 bg-black/50 hover:bg-black/70 text-white w-8 h-8 rounded-full flex items-center justify-center text-sm font-black z-10">✕</button>
+            <button type="button" onClick={() => setSeciliDetayUrun(null)} className="absolute top-3 right-3 bg-black/50 text-white w-8 h-8 rounded-full flex items-center justify-center text-sm font-black z-10">✕</button>
             <div className="w-full h-64 bg-slate-100 relative">
               {seciliDetayUrun.resim_url ? <img src={seciliDetayUrun.resim_url} alt={seciliDetayUrun.ad} className="w-full h-full object-cover" /> : <div className="w-full h-full flex items-center justify-center text-5xl">🍽️</div>}
             </div>
             <div className="p-6 space-y-4">
               <div className="flex items-center gap-2">
                 <span className="bg-amber-100 text-amber-800 font-black text-[10px] px-2.5 py-1 rounded-lg uppercase">{seciliDetayUrun.katagori}</span>
-                <span className="bg-blue-100 text-blue-800 font-black text-[10px] px-2.5 py-1 rounded-lg uppercase">Sıra: {seciliDetayUrun.sira ?? 0}</span>
+                {/* Detay panelinde de seciliDetayUrun.stokta kontrolü */}
+                <span className={`font-black text-[10px] px-2.5 py-1 rounded-lg uppercase ${seciliDetayUrun.stokta !== false ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+                  {seciliDetayUrun.stokta !== false ? 'Stokta Var' : 'Stokta Yok'}
+                </span>
               </div>
               <h3 className="text-xl font-black text-slate-900 uppercase pt-1">{seciliDetayUrun.ad}</h3>
               {seciliDetayUrun.aciklama && <p className="text-xs text-slate-500 font-semibold bg-slate-50 p-3 rounded-xl border">{seciliDetayUrun.aciklama}</p>}

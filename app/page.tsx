@@ -24,13 +24,22 @@ export default function MusteriMenusu() {
       if (katData) setKategoriler(katData);
 
       const { data: urunData } = await supabase.from('urunler').select('*').order('sira', { ascending: true });
-      if (urunData) setUrunler(urunData);
+      if (urunData) {
+        // 🚨 ÇİFT YÖNLÜ STOK FİLTRESİ
+        // Veritabanında kolon adı 'stokta' da olsa 'stokta_var' da olsa false olanı anında eler.
+        const stoktaOlanUrunler = urunData.filter((urun: any) => 
+          urun.stokta !== false && urun.stokta_var !== false
+        );
+        setUrunler(stoktaOlanUrunler);
+      }
     } catch (error) {
       console.error("Veri çekme hatası:", error);
     } finally {
       setYukleniyor(false);
     }
   };
+
+  
 
   const UrunKarti = ({ urun }: { urun: any }) => (
     <div
