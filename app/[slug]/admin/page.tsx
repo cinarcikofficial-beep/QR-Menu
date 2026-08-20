@@ -33,6 +33,12 @@ export default function AdminPaneli() {
     setTimeout(() => setToast(null), 3000);
   }, []);
 
+  // ❓ ONAY MODALİ
+  const [onayModal, setOnayModal] = useState<{ mesaj: string; onay: () => void } | null>(null);
+  const onayIste = useCallback((mesaj: string) => new Promise<boolean>((resolve) => {
+    setOnayModal({ mesaj, onay: () => { setOnayModal(null); resolve(true); } });
+  }), []);
+
   // 📝 GENEL AYARLAR STATE'İ
   const [ayarlar, setAyarlar] = useState<any>({
     restoran_adi: '',
@@ -318,7 +324,7 @@ export default function AdminPaneli() {
       ? `Bu kategoride ${kategoridekiUrunler.length} ürün var. Bu ürünler "DİĞER" kategorisine taşınacak. Silmek istediğinize emin misiniz?`
       : 'Bu kategoriyi silmek istediğinize emin misiniz?';
 
-    if (!confirm(mesaj)) return;
+    if (!(await onayIste(mesaj))) return;
 
     try {
       if (kategoridekiUrunler.length > 0) {
@@ -415,7 +421,7 @@ export default function AdminPaneli() {
   };
 
   const urunSil = async (id: number) => {
-    if (!confirm('Bu ürünü silmek istediğinize emin misiniz?')) return;
+    if (!(await onayIste('Bu ürünü silmek istediğinize emin misiniz?'))) return;
     try {
       const silinecekUrun = urunler.find(u => u.id === id);
       if (silinecekUrun?.resim_url) {
@@ -467,7 +473,7 @@ export default function AdminPaneli() {
 
   // 🔄 SIFIRLAMA FONKSİYONLARI
   const ayarlariSifirla = async () => {
-    if (!confirm('Tüm ayarlar sıfırlanacak! Devam etmek istiyor musunuz?')) return;
+    if (!(await onayIste('Tüm ayarlar sıfırlanacak! Devam etmek istiyor musunuz?'))) return;
     try {
       if (ayarlar.logo_url) {
         await storageDenSil(ayarlar.logo_url);
@@ -518,7 +524,7 @@ export default function AdminPaneli() {
   };
 
   const kategorileriSifirla = async () => {
-    if (!confirm('TÜM kategoriler silinecek! Bu işlem geri alınamaz. Devam etmek istiyor musunuz?')) return;
+    if (!(await onayIste('TÜM kategoriler silinecek! Bu işlem geri alınamaz. Devam etmek istiyor musunuz?'))) return;
     try {
       const { error } = await supabase.from('kategoriler').delete().eq('restoran_id', restoranId!);
       if (error) throw error;
@@ -530,7 +536,7 @@ export default function AdminPaneli() {
   };
 
   const urunleriSifirla = async () => {
-    if (!confirm('TÜM ürünler silinecek! Bu işlem geri alınamaz. Devam etmek istiyor musunuz?')) return;
+    if (!(await onayIste('TÜM ürünler silinecek! Bu işlem geri alınamaz. Devam etmek istiyor musunuz?'))) return;
     try {
       for (const urun of urunler) {
         if (urun.resim_url) {
@@ -1226,6 +1232,26 @@ export default function AdminPaneli() {
       )}
 
       {/* 🔔 TOAST BİLDİRİM */}
+      {/* ❓ ONAY MODALİ */}
+      {onayModal && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-[9999] animate-fade-in-up">
+          <div className="bg-white rounded-2xl shadow-2xl p-6 max-w-sm w-full mx-4 space-y-4 border">
+            <div className="text-center space-y-2">
+              <span className="text-3xl">⚠️</span>
+              <p className="text-sm font-bold text-slate-800">{onayModal.mesaj}</p>
+            </div>
+            <div className="flex gap-3">
+              <button onClick={() => setOnayModal(null)} className="flex-1 bg-slate-100 text-slate-600 font-bold text-xs py-3 rounded-xl hover:bg-slate-200 transition-all">
+                İPTAL
+              </button>
+              <button onClick={onayModal.onay} className="flex-1 bg-red-500 text-white font-bold text-xs py-3 rounded-xl hover:bg-red-600 transition-all">
+                EVET, SİL
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {toast && (
         <div className="fixed bottom-6 right-6 z-[9999] animate-fade-in-up">
           <div className={`flex items-center gap-3 px-5 py-3 rounded-2xl shadow-2xl border backdrop-blur-sm ${
