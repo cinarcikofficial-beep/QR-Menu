@@ -1,13 +1,19 @@
 'use client';
-import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
-import { supabase } from '@/lib/supabase';
+import { useEffect, useState, useCallback } from 'react';
+import { useRouter, useParams } from 'next/navigation';
+import { supabase, getRestoranBySlug, storageDenSil } from '@/lib/supabase';
+import { resimKompres, logoIcinAyarlar, urunResmiIcinAyarlar } from '@/lib/imageCompress';
 import Link from 'next/link';
 
 export default function AdminPaneli() {
   const router = useRouter();
+  const params = useParams();
+  const slug = params.slug as string;
   const [yetkiliMi, setYetkiliMi] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
+  const [restoranId, setRestoranId] = useState<string | null>(null);
+  const [restoranAd, setRestoranAd] = useState('');
+  const [anlasmaBitis, setAnlasmaBitis] = useState<string | null>(null);
 
   // 📂 SEKME (TAB) KONTROLÜ İÇİN STATE
   const [aktifSekme, setAktifSekme] = useState<'ayarlar' | 'kategoriler' | 'urunler'>('ayarlar');
@@ -19,6 +25,13 @@ export default function AdminPaneli() {
   const [seciliDetayUrun, setSeciliDetayUrun] = useState<any | null>(null);
   const [logoYukleniyor, setLogoYukleniyor] = useState(false);
   const [urunResimYukleniyor, setUrunResimYukleniyor] = useState(false);
+
+  // 🔔 TOAST BİLDİRİM
+  const [toast, setToast] = useState<{ mesaj: string; tur: 'basari' | 'hata' | 'uyari' } | null>(null);
+  const gosterToast = useCallback((mesaj: string, tur: 'basari' | 'hata' | 'uyari' = 'basari') => {
+    setToast({ mesaj, tur });
+    setTimeout(() => setToast(null), 3000);
+  }, []);
 
   // 📝 GENEL AYARLAR STATE'İ
   const [ayarlar, setAyarlar] = useState<any>({
@@ -32,11 +45,13 @@ export default function AdminPaneli() {
     facebook: '',
     location: '',
     adress: '',
+    google_yorum_url: '',
     goster_website: true,
     goster_instagram: true,
     goster_facebook: true,
     goster_location: true,
-    goster_adress: true
+    goster_adress: true,
+    goster_google_yorum: true
   });
 
   // KATEGORİ STATE'LERİ
@@ -57,24 +72,68 @@ export default function AdminPaneli() {
 
   // 🔐 GİRİŞ KONTROLÜ
   useEffect(() => {
-    const girisLocalStorage = localStorage.getItem('isAdmin');
-    const girisSessionStorage = sessionStorage.getItem('isAdmin');
-    
-    if (girisLocalStorage === 'true' || girisSessionStorage === 'true') {
-      setYetkiliMi(true);
-      veriGetir();
-    } else {
+    if (!slug) return;
+
+    const oturumKontrol = async () => {
+      try {
+        const res = await fetch(`/api/auth/check?slug=${slug}`);
+        if (!res.ok) {
+          router.push(`/${slug}/admin/login`);
+          return;
+        }
+        const data = await res.json();
+        if (data.success) {
+          setYetkiliMi(true);
+          restoranBul(data.restoranId);
+        } else {
+          router.push(`/${slug}/admin/login`);
+        }
+      } catch {
+        router.push(`/${slug}/admin/login`);
+      }
+    };
+
+    oturumKontrol();
+  }, [router, slug]);
+
+  const restoranBul = async (onayliId?: string) => {
+    const { data, error } = await getRestoranBySlug(slug);
+    if (error || !data) {
       setYetkiliMi(false);
       setLoading(false);
-      router.push('/login');
+      return;
     }
-  }, [router]);
+    setRestoranId(data.id);
+    setRestoranAd(data.ad);
+    setAnlasmaBitis(data.anlasma_bitis || null);
+    veriGetir(data.id);
+  };
 
   // 📥 VERİ ÇEKME FONKSİYONU
-  const veriGetir = async () => {
+  const veriGetir = async (rid?: string) => {
+    const id = rid || restoranId;
+    if (!id) return;
     setLoading(true);
     try {
-      const { data: ayarData } = await supabase.from('ayarlar').select('*').eq('id', 1).single();
+      let { data: ayarData } = await supabase.from('ayarlar').select('*').eq('restoran_id', id).single();
+
+      if (!ayarData) {
+        const { error: insertError } = await supabase.from('ayarlar').insert([{
+          restoran_id: id,
+          restoran_adi: restoranAd || '',
+          goster_website: true,
+          goster_instagram: true,
+          goster_facebook: true,
+          goster_location: true,
+          goster_adress: true,
+          goster_google_yorum: true,
+        }]);
+        if (!insertError) {
+          const { data: yeniData } = await supabase.from('ayarlar').select('*').eq('restoran_id', id).single();
+          if (yeniData) ayarData = yeniData;
+        }
+      }
+
       if (ayarData) {
         setAyarlar({
           ...ayarData,
@@ -82,17 +141,17 @@ export default function AdminPaneli() {
           goster_instagram: ayarData.goster_instagram ?? true,
           goster_facebook: ayarData.goster_facebook ?? true,
           goster_location: ayarData.goster_location ?? true,
-          goster_adress: ayarData.goster_adress ?? true
+          goster_adress: ayarData.goster_adress ?? true,
+          goster_google_yorum: ayarData.goster_google_yorum ?? true
         });
       }
 
-      const { data: katData } = await supabase.from('kategoriler').select('*').order('sira', { ascending: true }).order('id', { ascending: true });
+      const { data: katData } = await supabase.from('kategoriler').select('*').eq('restoran_id', id).order('sira', { ascending: true }).order('id', { ascending: true });
       if (katData) setKategoriler(katData);
 
-      const { data: urunData } = await supabase.from('urunler').select('*').order('sira', { ascending: true });
+      const { data: urunData } = await supabase.from('urunler').select('*').eq('restoran_id', id).order('sira', { ascending: true });
       if (urunData) setUrunler(urunData);
     } catch (error) {
-      console.error("Veri yükleme hatası:", error);
     }
     setLoading(false);
   };
@@ -105,13 +164,13 @@ export default function AdminPaneli() {
     const file = files[0];
     setLogoYukleniyor(true);
     try {
-      const dosyaAdiParcalari = file.name.split('.');
-      const dosyaUzantisi = dosyaAdiParcalari.length > 1 ? dosyaAdiParcalari.pop()?.toLowerCase() : 'png';
+      const sikistirilmis = await resimKompres(file, logoIcinAyarlar());
+      const dosyaUzantisi = sikistirilmis.type === 'image/webp' ? 'webp' : 'jpg';
       const temizDosyaAdi = `logo-${Date.now()}.${dosyaUzantisi}`;
 
       const { error: uploadError } = await supabase.storage
         .from('menu-resimleri')
-        .upload(temizDosyaAdi, file, { cacheControl: '0', upsert: true });
+        .upload(temizDosyaAdi, sikistirilmis, { cacheControl: '31536000', upsert: true });
 
       if (uploadError) throw uploadError;
 
@@ -119,19 +178,21 @@ export default function AdminPaneli() {
 
       if (publicUrlData?.publicUrl) {
         const guncelUrl = `${publicUrlData.publicUrl}?t=${Date.now()}`;
-        setAyarlar(prev => ({ ...prev, logo_url: guncelUrl }));
+        if (ayarlar.logo_url) {
+          await storageDenSil(ayarlar.logo_url);
+        }
+        setAyarlar((prev: any) => ({ ...prev, logo_url: guncelUrl }));
 
         const { error: dbError } = await supabase
           .from('ayarlar')
           .update({ logo_url: guncelUrl })
-          .eq('id', 1);
+          .eq('restoran_id', restoranId!);
 
         if (dbError) throw dbError;
-        alert('Restoran logosu başarıyla güncellendi!');
+        gosterToast('Logo başarıyla güncellendi!');
       }
     } catch (error: any) {
-      console.error('Logo yükleme hatası:', error);
-      alert(`Logo güncellenemedi: ${error.message}`);
+      gosterToast('Logo güncellenemedi: ' + error.message, 'hata');
     } finally {
       setLogoYukleniyor(false);
       e.target.value = '';
@@ -146,13 +207,13 @@ export default function AdminPaneli() {
     const file = files[0];
     setUrunResimYukleniyor(true);
     try {
-      const dosyaAdiParcalari = file.name.split('.');
-      const dosyaUzantisi = dosyaAdiParcalari.length > 1 ? dosyaAdiParcalari.pop()?.toLowerCase() : 'png';
+      const sikistirilmis = await resimKompres(file, urunResmiIcinAyarlar());
+      const dosyaUzantisi = sikistirilmis.type === 'image/webp' ? 'webp' : 'jpg';
       const temizDosyaAdi = `urun-${Date.now()}.${dosyaUzantisi}`;
 
       const { error: uploadError } = await supabase.storage
         .from('menu-resimleri')
-        .upload(temizDosyaAdi, file, { cacheControl: '0', upsert: true });
+        .upload(temizDosyaAdi, sikistirilmis, { cacheControl: '31536000', upsert: true });
 
       if (uploadError) throw uploadError;
 
@@ -163,13 +224,15 @@ export default function AdminPaneli() {
         if (mod === 'yeni') {
           setYeniUrun(prev => ({ ...prev, resim_url: urunGorselUrl }));
         } else if (mod === 'duzenle' && duzenlenenUrun) {
-          setDuzenlenenUrun(prev => ({ ...prev, resim_url: urunGorselUrl }));
+          if (duzenlenenUrun.resim_url) {
+            await storageDenSil(duzenlenenUrun.resim_url);
+          }
+          setDuzenlenenUrun((prev: any) => ({ ...prev, resim_url: urunGorselUrl }));
         }
-        alert('Ürün resmi yüklendi!');
+        gosterToast('Ürün resmi yüklendi!');
       }
     } catch (error: any) {
-      console.error('Ürün resmi yükleme hatası:', error);
-      alert(`Resim yüklenemedi: ${error.message}`);
+      gosterToast('Resim yüklenemedi: ' + error.message, 'hata');
     } finally {
       setUrunResimYukleniyor(false);
     }
@@ -179,12 +242,14 @@ export default function AdminPaneli() {
   const ayarKaydet = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const { error } = await supabase.from('ayarlar').update(ayarlar).eq('id', 1);
+      const { error } = await supabase.from('ayarlar').upsert({
+        ...ayarlar,
+        restoran_id: restoranId,
+      }, { onConflict: 'restoran_id' });
       if (error) throw error;
-      alert('Tüm genel değişiklikler başarıyla kaydedildi!');
+      gosterToast('Tüm değişiklikler başarıyla kaydedildi!');
     } catch (error) {
-      console.error(error);
-      alert('Ayarlar kaydedilirken hata oluştu.');
+      gosterToast('Ayarlar kaydedilirken hata oluştu.', 'hata');
     }
   };
 
@@ -194,13 +259,12 @@ export default function AdminPaneli() {
     if (!yeniKategoriAd.trim()) return;
     try {
       const yeniSira = kategoriler.length + 1;
-      const { error } = await supabase.from('kategoriler').insert([{ ad: yeniKategoriAd.toUpperCase(), sira: yeniSira }]);
+      const { error } = await supabase.from('kategoriler').insert([{ ad: yeniKategoriAd.toUpperCase(), sira: yeniSira, restoran_id: restoranId }]);
       if (error) throw error;
       setYeniKategoriAd('');
       veriGetir();
     } catch (error) {
-      console.error(error);
-      alert('Kategori eklenemedi.');
+      gosterToast('Kategori eklenemedi.', 'hata');
     }
   };
 
@@ -223,13 +287,14 @@ export default function AdminPaneli() {
         const { error: urunError } = await supabase
           .from('urunler')
           .update({ katagori: yeniAd })
-          .eq('katagori', eskiAd);
+          .eq('katagori', eskiAd)
+          .eq('restoran_id', restoranId!);
         
         if (urunError) throw urunError;
       }
 
       // El ile sıra numarası değiştirilirse de çakışmaları çözüp listeyi 1'den N'e mühürler
-      const { data: guncelKatlar } = await supabase.from('kategoriler').select('*').order('sira', { ascending: true }).order('id', { ascending: true });
+      const { data: guncelKatlar } = await supabase.from('kategoriler').select('*').eq('restoran_id', restoranId!).order('sira', { ascending: true }).order('id', { ascending: true });
       if (guncelKatlar) {
         const tamirIndexleri = guncelKatlar.map((item, idx) => 
           supabase.from('kategoriler').update({ sira: idx + 1 }).eq('id', item.id)
@@ -240,19 +305,44 @@ export default function AdminPaneli() {
       setDuzenlenenKategori(null);
       await veriGetir();
     } catch (error) {
-      console.error(error);
-      alert('Kategori güncellenirken hata oluştu.');
+      gosterToast('Kategori güncellenirken hata oluştu.', 'hata');
     }
   };
 
   const kategoriSil = async (id: number) => {
-    if (!confirm('Bu kategoriyi silmek istediğinize emin misiniz?')) return;
+    const kategori = kategoriler.find(k => k.id === id);
+    if (!kategori) return;
+
+    const kategoridekiUrunler = urunler.filter(u => u.katagori === kategori.ad);
+    const mesaj = kategoridekiUrunler.length > 0
+      ? `Bu kategoride ${kategoridekiUrunler.length} ürün var. Bu ürünler "DİĞER" kategorisine taşınacak. Silmek istediğinize emin misiniz?`
+      : 'Bu kategoriyi silmek istediğinize emin misiniz?';
+
+    if (!confirm(mesaj)) return;
+
     try {
+      if (kategoridekiUrunler.length > 0) {
+        const digerVarMi = kategoriler.some(k => k.ad === 'DİĞER');
+        if (!digerVarMi) {
+          const maxSira = kategoriler.reduce((max, k) => Math.max(max, k.sira || 0), 0);
+          await supabase.from('kategoriler').insert([{
+            ad: 'DİĞER',
+            sira: maxSira + 1,
+            restoran_id: restoranId
+          }]);
+        }
+
+        const tasiGuncellemeler = kategoridekiUrunler.map(urun => {
+          return supabase.from('urunler').update({ katagori: 'DİĞER', stokta: false }).eq('id', urun.id);
+        });
+        await Promise.all(tasiGuncellemeler);
+      }
+
       const { error } = await supabase.from('kategoriler').delete().eq('id', id);
       if (error) throw error;
 
       // Bir kategori silindiğinde arada boşluk kalmaması için tüm listeyi yeniden indeksler
-      const { data: guncelKatlar } = await supabase.from('kategoriler').select('*').order('sira', { ascending: true }).order('id', { ascending: true });
+      const { data: guncelKatlar } = await supabase.from('kategoriler').select('*').eq('restoran_id', restoranId!).order('sira', { ascending: true }).order('id', { ascending: true });
       if (guncelKatlar) {
         const tamirIndexleri = guncelKatlar.map((item, idx) => 
           supabase.from('kategoriler').update({ sira: idx + 1 }).eq('id', item.id)
@@ -262,8 +352,7 @@ export default function AdminPaneli() {
 
       veriGetir();
     } catch (error) {
-      console.error(error);
-      alert('Kategori silinemedi.');
+      gosterToast('Kategori silinemedi.', 'hata');
     }
   };
 
@@ -291,8 +380,7 @@ export default function AdminPaneli() {
       await Promise.all(tumGuncellemeler);
       await veriGetir();
     } catch (error) {
-      console.error(error);
-      alert('Sıralama güncellenirken bir hata oluştu.');
+      gosterToast('Sıralama güncellenirken hata oluştu.', 'hata');
     }
   };
 
@@ -300,67 +388,207 @@ export default function AdminPaneli() {
   const urunEkle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!yeniUrun.ad || !yeniUrun.fiyat || !yeniUrun.katagori) {
-      alert('Lütfen Ad, Fiyat ve Kategori alanlarını doldurun.');
+      gosterToast('Lütfen Ad, Fiyat ve Kategori alanlarını doldurun.', 'uyari');
       return;
     }
     try {
+      const ayniKategoridekiUrunler = urunler.filter(u => u.katagori === yeniUrun.katagori);
+      const maxSira = ayniKategoridekiUrunler.reduce((max, u) => Math.max(max, u.sira || 0), 0);
+
       const { error } = await supabase.from('urunler').insert([{
         ad: yeniUrun.ad.toUpperCase(),
         fiyat: parseFloat(yeniUrun.fiyat),
         katagori: yeniUrun.katagori,
         resim_url: yeniUrun.resim_url,
         aciklama: yeniUrun.aciklama,
-        sira: parseInt(yeniUrun.sira.toString()) || 0,
-        stokta: yeniUrun.stokta
+        sira: maxSira + 1,
+        stokta: yeniUrun.stokta,
+        restoran_id: restoranId
       }]);
       if (error) throw error;
       setYeniUrun({ ad: '', fiyat: '', katagori: '', resim_url: '', aciklama: '', sira: 0, stokta: true });
       veriGetir();
-      alert('Yeni ürün başarıyla menüye eklendi!');
+      gosterToast('Yeni ürün menüye eklendi!');
     } catch (error) {
-      console.error(error);
-      alert('Ürün eklenirken hata oluştu.');
+      gosterToast('Ürün eklenirken hata oluştu.', 'hata');
     }
   };
 
   const urunSil = async (id: number) => {
     if (!confirm('Bu ürünü silmek istediğinize emin misiniz?')) return;
     try {
+      const silinecekUrun = urunler.find(u => u.id === id);
+      if (silinecekUrun?.resim_url) {
+        await storageDenSil(silinecekUrun.resim_url);
+      }
       const { error } = await supabase.from('urunler').delete().eq('id', id);
       if (error) throw error;
       veriGetir();
     } catch (error) {
-      console.error(error);
-      alert('Ürün silinemedi.');
+      gosterToast('Ürün silinemedi.', 'hata');
     }
   };
 
   const urunGuncelle = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const eskiUrun = urunler.find(u => u.id === duzenlenenUrun.id);
+      const kategoriDegisti = eskiUrun && eskiUrun.katagori !== duzenlenenUrun.katagori;
+
+      let guncelSira = parseInt(duzenlenenUrun.sira.toString()) || 0;
+      if (kategoriDegisti) {
+        const ayniKategoridekiUrunler = urunler.filter(u => u.katagori === duzenlenenUrun.katagori && u.id !== duzenlenenUrun.id);
+        const maxSira = ayniKategoridekiUrunler.reduce((max, u) => Math.max(max, u.sira || 0), 0);
+        guncelSira = maxSira + 1;
+      }
+
       const { error } = await supabase.from('urunler').update({
         ad: duzenlenenUrun.ad.toUpperCase(),
         fiyat: parseFloat(duzenlenenUrun.fiyat),
         katagori: duzenlenenUrun.katagori,
         resim_url: duzenlenenUrun.resim_url,
         aciklama: duzenlenenUrun.aciklama,
-        sira: parseInt(duzenlenenUrun.sira.toString()) || 0,
+        sira: guncelSira,
         stokta: duzenlenenUrun.stokta
       }).eq('id', duzenlenenUrun.id);
 
       if (error) throw error;
       setDuzenlenenUrun(null);
       veriGetir();
-      alert('Ürün başarıyla güncellendi!');
+      gosterToast('Ürün güncellendi!');
     } catch (error) {
-      console.error(error);
-      alert('Ürün güncellenemedi.');
+      gosterToast('Ürün güncellenemedi.', 'hata');
     }
   };
 
   const filtrelenmisUrunler = adminAktifKategori === 'HEPSİ' 
     ? urunler 
     : urunler.filter(u => u.katagori === adminAktifKategori);
+
+  // 🔄 SIFIRLAMA FONKSİYONLARI
+  const ayarlariSifirla = async () => {
+    if (!confirm('Tüm ayarlar sıfırlanacak! Devam etmek istiyor musunuz?')) return;
+    try {
+      if (ayarlar.logo_url) {
+        await storageDenSil(ayarlar.logo_url);
+      }
+      const { error } = await supabase.from('ayarlar').update({
+        restoran_adi: '',
+        alt_baslik: '',
+        hosgeldiniz_baslik: '',
+        hosgeldiniz_metin: '',
+        logo_url: '',
+        website: '',
+        instagram: '',
+        facebook: '',
+        location: '',
+        adress: '',
+        google_yorum_url: '',
+        goster_website: true,
+        goster_instagram: true,
+        goster_facebook: true,
+        goster_location: true,
+        goster_adress: true,
+        goster_google_yorum: true,
+      }).eq('restoran_id', restoranId!);
+      if (error) throw error;
+      setAyarlar({
+        restoran_adi: '',
+        alt_baslik: '',
+        hosgeldiniz_baslik: '',
+        hosgeldiniz_metin: '',
+        logo_url: '',
+        website: '',
+        instagram: '',
+        facebook: '',
+        location: '',
+        adress: '',
+        google_yorum_url: '',
+        goster_website: true,
+        goster_instagram: true,
+        goster_facebook: true,
+        goster_location: true,
+        goster_adress: true,
+        goster_google_yorum: true,
+      });
+      gosterToast('Ayarlar sıfırlandı!');
+    } catch (error) {
+      gosterToast('Sıfırlama hatası.', 'hata');
+    }
+  };
+
+  const kategorileriSifirla = async () => {
+    if (!confirm('TÜM kategoriler silinecek! Bu işlem geri alınamaz. Devam etmek istiyor musunuz?')) return;
+    try {
+      const { error } = await supabase.from('kategoriler').delete().eq('restoran_id', restoranId!);
+      if (error) throw error;
+      setKategoriler([]);
+      gosterToast('Tüm kategoriler silindi!');
+    } catch (error) {
+      gosterToast('Sıfırlama hatası.', 'hata');
+    }
+  };
+
+  const urunleriSifirla = async () => {
+    if (!confirm('TÜM ürünler silinecek! Bu işlem geri alınamaz. Devam etmek istiyor musunuz?')) return;
+    try {
+      for (const urun of urunler) {
+        if (urun.resim_url) {
+          await storageDenSil(urun.resim_url);
+        }
+      }
+      const { error } = await supabase.from('urunler').delete().eq('restoran_id', restoranId!);
+      if (error) throw error;
+      setUrunler([]);
+      gosterToast('Tüm ürünler silindi!');
+    } catch (error) {
+      gosterToast('Sıfırlama hatası.', 'hata');
+    }
+  };
+
+  const kategoriUrunleriniSirala = async (kategoriAd: string) => {
+    try {
+      const kategoridekiUrunler = urunler
+        .filter(u => u.katagori === kategoriAd)
+        .sort((a, b) => (a.sira || 0) - (b.sira || 0));
+
+      const guncellemeler = kategoridekiUrunler.map((urun, idx) => {
+        return supabase
+          .from('urunler')
+          .update({ sira: idx + 1 })
+          .eq('id', urun.id);
+      });
+
+      await Promise.all(guncellemeler);
+      await veriGetir();
+    } catch (error) {
+      gosterToast('Sıralama güncellenirken hata oluştu.', 'hata');
+    }
+  };
+
+  const tumUrunleriSirala = async () => {
+    try {
+      const tumGuncellemeler: Promise<any>[] = [];
+
+      for (const kat of kategoriler) {
+        const kategoridekiUrunler = urunler
+          .filter(u => u.katagori === kat.ad)
+          .sort((a, b) => (a.sira || 0) - (b.sira || 0));
+
+        kategoridekiUrunler.forEach((urun, idx) => {
+          tumGuncellemeler.push(
+            supabase.from('urunler').update({ sira: idx + 1 }).eq('id', urun.id)
+          );
+        });
+      }
+
+      await Promise.all(tumGuncellemeler);
+      await veriGetir();
+      gosterToast('Tüm ürünler sıralandı!');
+    } catch (error) {
+      gosterToast('Sıralama güncellenirken hata oluştu.', 'hata');
+    }
+  };
 
   if (yetkiliMi !== true) {
     return (
@@ -371,38 +599,90 @@ export default function AdminPaneli() {
   }
 
   if (loading) {
-    return <div className="min-h-screen flex items-center justify-center font-bold text-gray-500">Admin Paneli Yükleniyor...</div>;
+    return <div className="min-h-screen flex items-center justify-center font-bold text-gray-500">{restoranAd} Admin Paneli Yükleniyor...</div>;
   }
 
   return (
     <div className="min-h-screen bg-slate-100 p-4 sm:p-6 text-slate-800">
       
       {/* ÜST PANEL NAV */}
-      <div className="max-w-7xl mx-auto flex justify-between items-center bg-white p-4 rounded-2xl shadow-sm mb-6">
+      <div className="max-w-7xl mx-auto flex flex-col sm:flex-row justify-between items-start sm:items-center bg-white p-4 rounded-2xl shadow-sm mb-6 gap-3">
         <div className="flex items-center gap-2">
           <span className="text-xl">⚙️</span>
-          <h1 className="text-lg font-black uppercase text-slate-900">Yönetim Paneli</h1>
+          <h1 className="text-lg font-black uppercase text-slate-900">{restoranAd} Admin Paneli</h1>
         </div>
 
-        <Link 
-          href="/" 
-          target="_blank" 
-          className="bg-slate-800 hover:bg-slate-900 text-white px-4 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-1 shadow-sm"
-        >
-          🌐 Müşteri Ekranına Git
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          {anlasmaBitis && (() => {
+            const kalanGun = Math.ceil((new Date(anlasmaBitis).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24));
+            const bitisTarihi = new Date(anlasmaBitis).toLocaleDateString('tr-TR');
+            if (kalanGun <= 0) {
+              return (
+                <span className="bg-red-100 text-red-700 border border-red-200 px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
+                  🚫 Süre Doldu ({bitisTarihi})
+                </span>
+              );
+            }
+            if (kalanGun <= 30) {
+              return (
+                <span className="bg-orange-100 text-orange-700 border border-orange-200 px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
+                  ⚠️ {kalanGun} Gün Kaldı ({bitisTarihi})
+                </span>
+              );
+            }
+            return (
+              <span className="bg-green-100 text-green-700 border border-green-200 px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
+                ✅ Bitiş: {bitisTarihi} ({kalanGun} gün)
+              </span>
+            );
+          })()}
 
-        <button
-          onClick={() => {
-            localStorage.clear();
-            sessionStorage.clear();
-            router.push('/login');
-          }}
-          className="bg-red-500 hover:bg-red-600 text-white font-bold text-xs px-4 py-2 rounded-xl transition-all shadow-sm"
-        >
-          GÜVENLİ ÇIKIŞ
-        </button>
+          <Link 
+            href={`/${slug}`} 
+            target="_blank" 
+            className="bg-slate-800 hover:bg-slate-900 text-white px-4 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-1 shadow-sm"
+          >
+            🌐 Müşteri Ekranına Git
+          </Link>
+
+          <button
+            onClick={async () => {
+              await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ slug }) });
+              router.push(`/${slug}/admin/login`);
+            }}
+            className="bg-red-500 hover:bg-red-600 text-white font-bold text-xs px-4 py-2 rounded-xl transition-all shadow-sm"
+          >
+            GÜVENLİ ÇIKIŞ
+          </button>
+        </div>
       </div>
+
+      {anlasmaBitis && (() => {
+        const kalanGun = Math.ceil((new Date(anlasmaBitis).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24));
+        if (kalanGun <= 0) {
+          return (
+            <div className="max-w-7xl mx-auto bg-red-50 border border-red-200 rounded-2xl p-4 mb-6 flex items-center gap-3">
+              <span className="text-2xl">🚫</span>
+              <div>
+                <p className="text-sm font-black text-red-700 uppercase">Anlaşma Süresi Dolmuş!</p>
+                <p className="text-xs text-red-500 font-semibold mt-0.5">Menünüz şu anda müşterilere kapalıdır. Süper Admin ile iletişime geçin.</p>
+              </div>
+            </div>
+          );
+        }
+        if (kalanGun <= 30) {
+          return (
+            <div className="max-w-7xl mx-auto bg-orange-50 border border-orange-200 rounded-2xl p-4 mb-6 flex items-center gap-3">
+              <span className="text-2xl">⚠️</span>
+              <div>
+                <p className="text-sm font-black text-orange-700 uppercase">Anlaşma Uyarısı</p>
+                <p className="text-xs text-orange-500 font-semibold mt-0.5">Anlaşma süreniz {kalanGun} gün sonra doluyor. ({new Date(anlasmaBitis).toLocaleDateString('tr-TR')})</p>
+              </div>
+            </div>
+          );
+        }
+        return null;
+      })()}
 
       {/* 🗂️ SEKME MENÜSÜ */}
       <div className="max-w-7xl mx-auto flex border-b border-slate-200 mb-6 bg-white rounded-xl shadow-sm overflow-hidden p-1 gap-1">
@@ -472,19 +752,31 @@ export default function AdminPaneli() {
                     <img src={ayarlar.logo_url} className="w-full h-full object-contain p-1" />
                   </div>
                 )}
-                <input 
-                  type="file" 
-                  accept="image/*" 
-                  onChange={logoYukle} 
-                  className="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-black file:bg-amber-100 file:text-amber-700 hover:file:bg-amber-200 cursor-pointer"
-                  disabled={logoYukleniyor}
-                />
+                <label className="flex flex-col items-center justify-center w-full h-20 border-2 border-dashed border-amber-300 rounded-xl bg-amber-50/50 hover:bg-amber-100/50 transition-all cursor-pointer group">
+                  <span className="text-xl mb-1 group-hover:scale-110 transition-transform">{logoYukleniyor ? '⏳' : '📸'}</span>
+                  <span className="text-[10px] font-bold text-amber-600 uppercase">{logoYukleniyor ? 'Yükleniyor...' : 'Logo Yükle'}</span>
+                  <input type="file" accept="image/*" onChange={logoYukle} className="hidden" disabled={logoYukleniyor} />
+                </label>
               </div>
 
               {/* SOSYAL MEDYA PANELİ */}
               <div className="border-t pt-2 space-y-3">
                 <h4 className="text-[10px] font-black uppercase text-slate-400 tracking-wider">🔗 Canlı mönü gösterim tercihleri</h4>
                 
+                <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
+                  <div className="flex justify-between items-center">
+                    <label className="text-[11px] font-black text-slate-600 uppercase">Web Sitesi</label>
+                    <button 
+                      type="button"
+                      onClick={() => setAyarlar({...ayarlar, goster_website: !ayarlar.goster_website})}
+                      className={`text-[9px] font-black px-2 py-0.5 rounded uppercase ${ayarlar.goster_website ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
+                    >
+                      {ayarlar.goster_website ? 'AÇIK' : 'GİZLİ'}
+                    </button>
+                  </div>
+                  <input type="text" value={ayarlar.website || ''} onChange={e => setAyarlar({...ayarlar, website: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs" />
+                </div>
+
                 <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
                   <div className="flex justify-between items-center">
                     <label className="text-[11px] font-black text-slate-600 uppercase">Instagram</label>
@@ -515,20 +807,6 @@ export default function AdminPaneli() {
 
                 <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
                   <div className="flex justify-between items-center">
-                    <label className="text-[11px] font-black text-slate-600 uppercase">Web Sitesi</label>
-                    <button 
-                      type="button"
-                      onClick={() => setAyarlar({...ayarlar, goster_website: !ayarlar.goster_website})}
-                      className={`text-[9px] font-black px-2 py-0.5 rounded uppercase ${ayarlar.goster_website ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
-                    >
-                      {ayarlar.goster_website ? 'AÇIK' : 'GİZLİ'}
-                    </button>
-                  </div>
-                  <input type="text" value={ayarlar.website || ''} onChange={e => setAyarlar({...ayarlar, website: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs" />
-                </div>
-
-                <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
-                  <div className="flex justify-between items-center">
                     <label className="text-[11px] font-black text-slate-600 uppercase">Harita Konum Linki</label>
                     <button 
                       type="button"
@@ -539,6 +817,20 @@ export default function AdminPaneli() {
                     </button>
                   </div>
                   <input type="text" value={ayarlar.location || ''} onChange={e => setAyarlar({...ayarlar, location: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs" />
+                </div>
+
+                <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
+                  <div className="flex justify-between items-center">
+                    <label className="text-[11px] font-black text-slate-600 uppercase">Google Yorumlar Linki</label>
+                    <button 
+                      type="button"
+                      onClick={() => setAyarlar({...ayarlar, goster_google_yorum: !ayarlar.goster_google_yorum})}
+                      className={`text-[9px] font-black px-2 py-0.5 rounded uppercase ${ayarlar.goster_google_yorum ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
+                    >
+                      {ayarlar.goster_google_yorum ? 'AÇIK' : 'GİZLİ'}
+                    </button>
+                  </div>
+                  <input type="text" value={ayarlar.google_yorum_url || ''} onChange={e => setAyarlar({...ayarlar, google_yorum_url: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs" placeholder="Google Yorum sayfası URL'si" />
                 </div>
 
                 <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
@@ -556,9 +848,14 @@ export default function AdminPaneli() {
                 </div>
               </div>
 
-              <button type="submit" className="w-full bg-slate-900 text-white text-xs font-bold py-3 rounded-xl hover:bg-slate-800 transition-all uppercase tracking-wide">
-                DEĞİŞİKLİKLERİ KAYDET
-              </button>
+              <div className="flex gap-2">
+                <button type="submit" className="flex-1 bg-slate-900 text-white text-xs font-bold py-3 rounded-xl hover:bg-slate-800 transition-all uppercase tracking-wide">
+                  DEĞİŞİKLİKLERİ KAYDET
+                </button>
+                <button type="button" onClick={ayarlariSifirla} className="bg-red-500 text-white text-xs font-bold py-3 px-4 rounded-xl hover:bg-red-600 transition-all uppercase tracking-wide">
+                  🔄 SIFIRLA
+                </button>
+              </div>
             </form>
           </div>
         )}
@@ -583,7 +880,14 @@ export default function AdminPaneli() {
 
             {/* Kategori Listesi */}
             <div className="md:col-span-2 bg-white p-6 rounded-2xl shadow-sm space-y-4">
-              <h3 className="font-black text-sm uppercase border-b pb-2 flex items-center gap-2">📁 Mevcut Kategoriler</h3>
+              <div className="flex items-center justify-between border-b pb-2">
+                <h3 className="font-black text-sm uppercase flex items-center gap-2">📁 Mevcut Kategoriler ({kategoriler.length})</h3>
+                {kategoriler.length > 0 && (
+                  <button type="button" onClick={kategorileriSifirla} className="bg-red-500 text-white text-[10px] font-bold py-1.5 px-3 rounded-lg hover:bg-red-600 transition-all uppercase">
+                    🔄 TÜMÜNÜ SIFIRLA
+                  </button>
+                )}
+              </div>
               <div className="divide-y overflow-y-auto pr-1 space-y-2">
                 {kategoriler.length === 0 ? (
                   <p className="text-xs text-slate-400 font-bold py-4">Henüz kategori eklenmemiş.</p>
@@ -641,12 +945,25 @@ export default function AdminPaneli() {
                               </div>
 
                               <div className="flex flex-col">
-                                <span className="text-xs font-black uppercase text-slate-800 tracking-tight">{kat.ad}</span>
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs font-black uppercase text-slate-800 tracking-tight">{kat.ad}</span>
+                                  <span className="text-[9px] font-bold text-slate-400 bg-slate-200/60 px-1.5 py-0.5 rounded">
+                                    {urunler.filter(u => u.katagori === kat.ad).length} ürün
+                                  </span>
+                                </div>
                                 <span className="text-[10px] text-slate-400 font-bold bg-white px-1.5 py-0.5 rounded border border-slate-200/60 w-fit mt-0.5">Sıra: {kat.sira}</span>
                               </div>
                             </div>
 
                             <div className="flex gap-3 shrink-0">
+                              <button 
+                                type="button" 
+                                onClick={() => kategoriUrunleriniSirala(kat.ad)}
+                                className="text-blue-500 hover:text-blue-700 text-[10px] font-bold transition-all"
+                                title="Kategorideki ürünleri sırala"
+                              >
+                                Sırala
+                              </button>
                               <button 
                                 type="button" 
                                 onClick={() => setDuzenlenenKategori(kat)} 
@@ -699,7 +1016,21 @@ export default function AdminPaneli() {
 
             {/* Ürün Listesi */}
             <div className="space-y-3">
-              <h3 className="font-black text-sm uppercase text-slate-500 tracking-wider px-2">📦 Menü Ürünleri ({filtrelenmisUrunler.length})</h3>
+              <div className="flex items-center justify-between px-2">
+                <h3 className="font-black text-sm uppercase text-slate-500 tracking-wider">📦 Menü Ürünleri ({filtrelenmisUrunler.length})</h3>
+                <div className="flex gap-2">
+                  {urunler.length > 0 && (
+                    <button type="button" onClick={tumUrunleriSirala} className="bg-blue-500 text-white text-[10px] font-bold py-1.5 px-3 rounded-lg hover:bg-blue-600 transition-all uppercase">
+                      🔄 TÜMÜNÜ SIRALA
+                    </button>
+                  )}
+                  {urunler.length > 0 && (
+                    <button type="button" onClick={urunleriSifirla} className="bg-red-500 text-white text-[10px] font-bold py-1.5 px-3 rounded-lg hover:bg-red-600 transition-all uppercase">
+                      🗑️ TÜMÜNÜ SİL
+                    </button>
+                  )}
+                </div>
+              </div>
               
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {filtrelenmisUrunler.map((urun) => (
@@ -744,7 +1075,7 @@ export default function AdminPaneli() {
             <form onSubmit={urunEkle} className="bg-white p-6 rounded-2xl shadow-sm space-y-4">
               <h3 className="font-black text-sm uppercase border-b pb-2">➕ Yeni Ürün Ekleme Paneli</h3>
               
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1">
                   <label className="text-xs font-bold text-slate-500 uppercase">Ürün Adı *</label>
                   <input type="text" value={yeniUrun.ad} onChange={e => setYeniUrun({...yeniUrun, ad: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-semibold focus:outline-amber-500" placeholder="Örn: ADANA KEBAP" />
@@ -752,10 +1083,6 @@ export default function AdminPaneli() {
                 <div className="space-y-1">
                   <label className="text-xs font-bold text-slate-500 uppercase">Fiyat * (TL)</label>
                   <input type="number" step="0.01" value={yeniUrun.fiyat} onChange={e => setYeniUrun({...yeniUrun, fiyat: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-semibold focus:outline-amber-500" />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-500 uppercase">Sıralama No (Sıra)</label>
-                  <input type="number" value={yeniUrun.sira} onChange={e => setYeniUrun({...yeniUrun, sira: parseInt(e.target.value) || 0})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-semibold focus:outline-amber-500" />
                 </div>
               </div>
 
@@ -770,14 +1097,11 @@ export default function AdminPaneli() {
                 
                 <div className="space-y-1">
                   <label className="text-xs font-bold text-slate-500 uppercase block">Ürün Görseli</label>
-                  <div className="flex items-center gap-2 border bg-slate-50 p-1.5 rounded-xl">
-                    <input 
-                      type="file" 
-                      accept="image/*" 
-                      onChange={(e) => urunResmiYukle(e, 'yeni')}
-                      className="w-full text-xs text-slate-500 file:mr-2 file:py-1 file:px-2 cursor-pointer"
-                    />
-                  </div>
+                  <label className="flex flex-col items-center justify-center w-full h-20 border-2 border-dashed border-slate-300 rounded-xl bg-slate-50 hover:bg-slate-100 transition-all cursor-pointer group">
+                    <span className="text-xl mb-1 group-hover:scale-110 transition-transform">🖼️</span>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase">Görsel Seç</span>
+                    <input type="file" accept="image/*" onChange={(e) => urunResmiYukle(e, 'yeni')} className="hidden" />
+                  </label>
                 </div>
 
                 <div className="flex items-center gap-2 pt-4">
@@ -838,13 +1162,17 @@ export default function AdminPaneli() {
             </div>
 
             <div className="space-y-1 bg-slate-50 p-3 rounded-xl border">
-              <label className="text-xs font-bold text-slate-500 uppercase block">Ürün Görselini Değiştir</label>
-              <input 
-                type="file" 
-                accept="image/*" 
-                onChange={(e) => urunResmiYukle(e, 'duzenle')}
-                className="w-full text-xs text-slate-500"
-              />
+              <label className="text-xs font-bold text-slate-500 uppercase block mb-2">Ürün Görselini Değiştir</label>
+              {duzenlenenUrun.resim_url && (
+                <div className="w-full h-32 bg-white border rounded-xl overflow-hidden mb-2 flex items-center justify-center">
+                  <img src={duzenlenenUrun.resim_url} className="w-full h-full object-cover" />
+                </div>
+              )}
+              <label className="flex flex-col items-center justify-center w-full h-16 border-2 border-dashed border-slate-300 rounded-xl bg-white hover:bg-slate-100 transition-all cursor-pointer group">
+                <span className="text-lg mb-0.5 group-hover:scale-110 transition-transform">🔄</span>
+                <span className="text-[10px] font-bold text-slate-400 uppercase">Yeni Görsel Seç</span>
+                <input type="file" accept="image/*" onChange={(e) => urunResmiYukle(e, 'duzenle')} className="hidden" />
+              </label>
             </div>
 
             <div className="space-y-1 flex items-center gap-2 py-2">
@@ -893,6 +1221,22 @@ export default function AdminPaneli() {
                 <span className="text-2xl font-black text-amber-600">{seciliDetayUrun.fiyat} TL</span>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* 🔔 TOAST BİLDİRİM */}
+      {toast && (
+        <div className="fixed bottom-6 right-6 z-[9999] animate-fade-in-up">
+          <div className={`flex items-center gap-3 px-5 py-3 rounded-2xl shadow-2xl border backdrop-blur-sm ${
+            toast.tur === 'basari' ? 'bg-green-50 border-green-200 text-green-800' :
+            toast.tur === 'hata' ? 'bg-red-50 border-red-200 text-red-800' :
+            'bg-amber-50 border-amber-200 text-amber-800'
+          }`}>
+            <span className="text-lg">
+              {toast.tur === 'basari' ? '✅' : toast.tur === 'hata' ? '❌' : '⚠️'}
+            </span>
+            <span className="text-xs font-bold">{toast.mesaj}</span>
           </div>
         </div>
       )}

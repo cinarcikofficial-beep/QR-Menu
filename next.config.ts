@@ -1,17 +1,24 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  // Mevcut ayarlarınız
-  allowedDevOrigins: ['192.168.1.118', 'localhost:3000', '192.168.1.15'],
-  logging: {
-    fetches: {
-      fullUrl: true,
-    },
+  images: {
+    remotePatterns: [
+      {
+        protocol: 'https',
+        hostname: 'mkoxadnbmxhqtuiuzlqm.supabase.co',
+        pathname: '/storage/v1/object/public/**',
+      },
+    ],
+    formats: ['image/avif', 'image/webp'],
+    minimumCacheTTL: 60 * 60 * 24 * 30,
   },
-  
-  // TypeScript hatalarını yok say
+
   typescript: {
     ignoreBuildErrors: true,
+  },
+
+  experimental: {
+    optimizePackageImports: ['@supabase/supabase-js'],
   },
 };
 

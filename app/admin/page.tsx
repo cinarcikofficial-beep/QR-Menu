@@ -1,902 +1,1031 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { supabase } from '@/lib/supabase';
+import { supabase, storageDenSil } from '@/lib/supabase';
+import { DIZAYNLAR, DizaynTuru } from '@/lib/dizayn';
 import Link from 'next/link';
 
-export default function AdminPaneli() {
+type Restoran = {
+  id: string;
+  ad: string;
+  slug: string;
+  sifre: string;
+  logo_url: string | null;
+  alt_baslik: string | null;
+  aktif: boolean;
+  vitrin: boolean;
+  dizayn: DizaynTuru | null;
+  anlasma_baslangic: string | null;
+  anlasma_bitis: string | null;
+  iletisim_adi: string | null;
+  iletisim_email: string | null;
+  iletisim_telefon: string | null;
+  created_at: string;
+};
+
+type YeniRestoran = {
+  ad: string;
+  slug: string;
+  sifre: string;
+  dizayn: DizaynTuru;
+  anlasma_baslangic: string;
+  anlasma_bitis: string;
+  iletisim_adi: string;
+  iletisim_email: string;
+  iletisim_telefon: string;
+};
+
+const anlasmaKontrol = (tarih: string | null): { kalanGun: number; durum: string; renk: string } => {
+  if (!tarih) return { kalanGun: -1, durum: 'Tarihsiz', renk: 'text-neutral-500' };
+  const bitis = new Date(tarih);
+  const simdi = new Date();
+  const kalanMs = bitis.getTime() - simdi.getTime();
+  const kalanGun = Math.ceil(kalanMs / (1000 * 60 * 60 * 24));
+
+  if (kalanGun < 0) return { kalanGun, durum: 'Süresi DOLMUŞ', renk: 'text-red-400' };
+  if (kalanGun <= 7) return { kalanGun, durum: `${kalanGun} gün kaldı`, renk: 'text-orange-400' };
+  if (kalanGun <= 30) return { kalanGun, durum: `${kalanGun} gün kaldı`, renk: 'text-yellow-400' };
+  return { kalanGun, durum: `${kalanGun} gün kaldı`, renk: 'text-green-400' };
+};
+
+export default function SuperAdminPanel() {
   const router = useRouter();
   const [yetkiliMi, setYetkiliMi] = useState<boolean | null>(null);
+  const [restoranlar, setRestoranlar] = useState<Restoran[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // 📂 SEKME (TAB) KONTROLÜ İÇİN STATE
-  const [aktifSekme, setAktifSekme] = useState<'ayarlar' | 'kategoriler' | 'urunler'>('ayarlar');
+  const [yeniForm, setYeniForm] = useState<YeniRestoran>({ ad: '', slug: '', sifre: '123', dizayn: 'siyah', anlasma_baslangic: '', anlasma_bitis: '', iletisim_adi: '', iletisim_email: '', iletisim_telefon: '' });
+  const [duzenlenen, setDuzenlenen] = useState<Restoran | null>(null);
 
-  // VERİ STATE'LERİ
-  const [urunler, setUrunler] = useState<any[]>([]);
-  const [kategoriler, setKategoriler] = useState<any[]>([]);
-  const [adminAktifKategori, setAdminAktifKategori] = useState('HEPSİ');
-  const [seciliDetayUrun, setSeciliDetayUrun] = useState<any | null>(null);
-  const [logoYukleniyor, setLogoYukleniyor] = useState(false);
-  const [urunResimYukleniyor, setUrunResimYukleniyor] = useState(false);
+  const [silinecekRestoran, setSilinecekRestoran] = useState<Restoran | null>(null);
+  const [kopyalanacakKaynak, setKopyalanacakKaynak] = useState<Restoran | null>(null);
+  const [kopyalanacakHedef, setKopyalanacakHedef] = useState<Restoran | null>(null);
+  const [kopyalaniyor, setKopyalaniyor] = useState(false);
+  const [onizlemeDizayn, setOnizlemeDizayn] = useState<DizaynTuru | null>(null);
 
-  // 📝 GENEL AYARLAR STATE'İ
-  const [ayarlar, setAyarlar] = useState<any>({
-    restoran_adi: '',
-    alt_baslik: '',
-    hosgeldiniz_baslik: '',
-    hosgeldiniz_metin: '',
-    logo_url: '',
-    website: '',
-    instagram: '',
-    facebook: '',
-    location: '',
-    adress: '',
-    goster_website: true,
-    goster_instagram: true,
-    goster_facebook: true,
-    goster_location: true,
-    goster_adress: true
-  });
+  const [temizlikGoster, setTemizlikGoster] = useState(false);
+  const [kullanilmayanDosya, setKullanilmayanDosya] = useState(0);
+  const [temizlikYapiliyor, setTemizlikYapiliyor] = useState(false);
+  const [temizlikSonucu, setTemizlikSonucu] = useState<any>(null);
 
-  // KATEGORİ STATE'LERİ
-  const [yeniKategoriAd, setYeniKategoriAd] = useState('');
-  const [duzenlenenKategori, setDuzenlenenKategori] = useState<any | null>(null);
+  // 🔔 TOAST
+  const [toast, setToast] = useState<{ mesaj: string; tur: 'basari' | 'hata' | 'uyari' } | null>(null);
+  const gosterToast = useCallback((mesaj: string, tur: 'basari' | 'hata' | 'uyari' = 'basari') => {
+    setToast({ mesaj, tur });
+    setTimeout(() => setToast(null), 3000);
+  }, []);
 
-  // ÜRÜN STATE'LERİ
-  const [yeniUrun, setYeniUrun] = useState({
-    ad: '',
-    fiyat: '',
-    katagori: '',
-    resim_url: '',
-    aciklama: '',
-    sira: 0,
-    stokta: true
-  });
-  const [duzenlenenUrun, setDuzenlenenUrun] = useState<any | null>(null);
-
-  // 🔐 GİRİŞ KONTROLÜ
   useEffect(() => {
-    const girisLocalStorage = localStorage.getItem('isAdmin');
-    const girisSessionStorage = sessionStorage.getItem('isAdmin');
-    
-    if (girisLocalStorage === 'true' || girisSessionStorage === 'true') {
-      setYetkiliMi(true);
-      veriGetir();
-    } else {
-      setYetkiliMi(false);
-      setLoading(false);
-      router.push('/login');
-    }
-  }, [router]);
+    const oturumKontrol = async () => {
+      try {
+        const res = await fetch('/api/superadmin/check');
+        if (!res.ok) {
+          window.location.href = '/admin/login';
+          return;
+        }
+        const data = await res.json();
+        if (data.success) {
+          setYetkiliMi(true);
+          restoranlariGetir();
+        } else {
+          window.location.href = '/admin/login';
+        }
+      } catch {
+        window.location.href = '/admin/login';
+      }
+    };
 
-  // 📥 VERİ ÇEKME FONKSİYONU
-  const veriGetir = async () => {
+    oturumKontrol();
+  }, []);
+
+  const restoranlariGetir = async () => {
     setLoading(true);
-    try {
-      const { data: ayarData } = await supabase.from('ayarlar').select('*').eq('id', 1).single();
-      if (ayarData) {
-        setAyarlar({
-          ...ayarData,
-          goster_website: ayarData.goster_website ?? true,
-          goster_instagram: ayarData.goster_instagram ?? true,
-          goster_facebook: ayarData.goster_facebook ?? true,
-          goster_location: ayarData.goster_location ?? true,
-          goster_adress: ayarData.goster_adress ?? true
+    const { data: restoranData, error } = await supabase
+      .from('restoranlar')
+      .select('*')
+      .order('created_at', { ascending: true });
+
+    if (error) {
+      setRestoranlar([]);
+      setLoading(false);
+      return;
+    }
+
+    if (restoranData && restoranData.length > 0) {
+      const restoranIdleri = restoranData.map(r => r.id);
+      const { data: ayarlarData } = await supabase
+        .from('ayarlar')
+        .select('restoran_id, logo_url')
+        .in('restoran_id', restoranIdleri);
+
+      const logoMap = new Map<string, string>();
+      if (ayarlarData) {
+        ayarlarData.forEach(a => {
+          if (a.logo_url) logoMap.set(a.restoran_id, a.logo_url);
         });
       }
 
-      const { data: katData } = await supabase.from('kategoriler').select('*').order('sira', { ascending: true }).order('id', { ascending: true });
-      if (katData) setKategoriler(katData);
-
-      const { data: urunData } = await supabase.from('urunler').select('*').order('sira', { ascending: true });
-      if (urunData) setUrunler(urunData);
-    } catch (error) {
-      console.error("Veri yükleme hatası:", error);
+      const birlestirilmis = restoranData.map(r => ({
+        ...r,
+        dizayn: r.dizayn || 'siyah',
+        logo_url: logoMap.get(r.id) || r.logo_url || null,
+      }));
+      setRestoranlar(birlestirilmis);
+    } else {
+      setRestoranlar(restoranData || []);
     }
     setLoading(false);
   };
 
-  // 🖼️ RESTORAN LOGOSU YÜKLEME
-  const logoYukle = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-    
-    const file = files[0];
-    setLogoYukleniyor(true);
-    try {
-      const dosyaAdiParcalari = file.name.split('.');
-      const dosyaUzantisi = dosyaAdiParcalari.length > 1 ? dosyaAdiParcalari.pop()?.toLowerCase() : 'png';
-      const temizDosyaAdi = `logo-${Date.now()}.${dosyaUzantisi}`;
-
-      const { error: uploadError } = await supabase.storage
-        .from('menu-resimleri')
-        .upload(temizDosyaAdi, file, { cacheControl: '0', upsert: true });
-
-      if (uploadError) throw uploadError;
-
-      const { data: publicUrlData } = supabase.storage.from('menu-resimleri').getPublicUrl(temizDosyaAdi);
-
-      if (publicUrlData?.publicUrl) {
-        const guncelUrl = `${publicUrlData.publicUrl}?t=${Date.now()}`;
-        setAyarlar(prev => ({ ...prev, logo_url: guncelUrl }));
-
-        const { error: dbError } = await supabase
-          .from('ayarlar')
-          .update({ logo_url: guncelUrl })
-          .eq('id', 1);
-
-        if (dbError) throw dbError;
-        alert('Restoran logosu başarıyla güncellendi!');
-      }
-    } catch (error: any) {
-      console.error('Logo yükleme hatası:', error);
-      alert(`Logo güncellenemedi: ${error.message}`);
-    } finally {
-      setLogoYukleniyor(false);
-      e.target.value = '';
-    }
+  const slugUret = (ad: string): string => {
+    return ad
+      .toLowerCase()
+      .replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's')
+      .replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
   };
 
-  // 🍔 ÜRÜNLER İÇİN RESİM YÜKLEME
-  const urunResmiYukle = async (e: React.ChangeEvent<HTMLInputElement>, mod: 'yeni' | 'duzenle') => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-
-    const file = files[0];
-    setUrunResimYukleniyor(true);
-    try {
-      const dosyaAdiParcalari = file.name.split('.');
-      const dosyaUzantisi = dosyaAdiParcalari.length > 1 ? dosyaAdiParcalari.pop()?.toLowerCase() : 'png';
-      const temizDosyaAdi = `urun-${Date.now()}.${dosyaUzantisi}`;
-
-      const { error: uploadError } = await supabase.storage
-        .from('menu-resimleri')
-        .upload(temizDosyaAdi, file, { cacheControl: '0', upsert: true });
-
-      if (uploadError) throw uploadError;
-
-      const { data: publicUrlData } = supabase.storage.from('menu-resimleri').getPublicUrl(temizDosyaAdi);
-
-      if (publicUrlData?.publicUrl) {
-        const urunGorselUrl = publicUrlData.publicUrl;
-        if (mod === 'yeni') {
-          setYeniUrun(prev => ({ ...prev, resim_url: urunGorselUrl }));
-        } else if (mod === 'duzenle' && duzenlenenUrun) {
-          setDuzenlenenUrun(prev => ({ ...prev, resim_url: urunGorselUrl }));
-        }
-        alert('Ürün resmi yüklendi!');
-      }
-    } catch (error: any) {
-      console.error('Ürün resmi yükleme hatası:', error);
-      alert(`Resim yüklenemedi: ${error.message}`);
-    } finally {
-      setUrunResimYukleniyor(false);
-    }
-  };
-
-  // 💾 GENEL AYARLARI KAYDETME
-  const ayarKaydet = async (e: React.FormEvent) => {
+  const restoranEkle = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      const { error } = await supabase.from('ayarlar').update(ayarlar).eq('id', 1);
-      if (error) throw error;
-      alert('Tüm genel değişiklikler başarıyla kaydedildi!');
-    } catch (error) {
-      console.error(error);
-      alert('Ayarlar kaydedilirken hata oluştu.');
+    if (!yeniForm.ad.trim() || !yeniForm.slug.trim() || !yeniForm.sifre.trim()) {
+      gosterToast('Ad, slug ve şifre zorunludur.', 'uyari');
+      return;
     }
-  };
-
-  // 📁 KATEGORİ İŞLEMLERİ
-  const kategoriEkle = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!yeniKategoriAd.trim()) return;
-    try {
-      const yeniSira = kategoriler.length + 1;
-      const { error } = await supabase.from('kategoriler').insert([{ ad: yeniKategoriAd.toUpperCase(), sira: yeniSira }]);
-      if (error) throw error;
-      setYeniKategoriAd('');
-      veriGetir();
-    } catch (error) {
-      console.error(error);
-      alert('Kategori eklenemedi.');
-    }
-  };
-
-  const kategoriGuncelle = async (e: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!duzenlenenKategori.ad.trim()) return;
-    try {
-      const eskiKategori = kategoriler.find(k => k.id === duzenlenenKategori.id);
-      const eskiAd = eskiKategori?.ad;
-      const yeniAd = duzenlenenKategori.ad.toUpperCase();
-
-      const { error: katError } = await supabase.from('kategoriler').update({
-        ad: yeniAd,
-        sira: parseInt(duzenlenenKategori.sira) || 0
-      }).eq('id', duzenlenenKategori.id);
-
-      if (katError) throw katError;
-
-      if (eskiAd && eskiAd !== yeniAd) {
-        const { error: urunError } = await supabase
-          .from('urunler')
-          .update({ katagori: yeniAd })
-          .eq('katagori', eskiAd);
-        
-        if (urunError) throw urunError;
-      }
-
-      // El ile sıra numarası değiştirilirse de çakışmaları çözüp listeyi 1'den N'e mühürler
-      const { data: guncelKatlar } = await supabase.from('kategoriler').select('*').order('sira', { ascending: true }).order('id', { ascending: true });
-      if (guncelKatlar) {
-        const tamirIndexleri = guncelKatlar.map((item, idx) => 
-          supabase.from('kategoriler').update({ sira: idx + 1 }).eq('id', item.id)
-        );
-        await Promise.all(tamirIndexleri);
-      }
-
-      setDuzenlenenKategori(null);
-      await veriGetir();
-    } catch (error) {
-      console.error(error);
-      alert('Kategori güncellenirken hata oluştu.');
-    }
-  };
-
-  const kategoriSil = async (id: number) => {
-    if (!confirm('Bu kategoriyi silmek istediğinize emin misiniz?')) return;
-    try {
-      const { error } = await supabase.from('kategoriler').delete().eq('id', id);
-      if (error) throw error;
-
-      // Bir kategori silindiğinde arada boşluk kalmaması için tüm listeyi yeniden indeksler
-      const { data: guncelKatlar } = await supabase.from('kategoriler').select('*').order('sira', { ascending: true }).order('id', { ascending: true });
-      if (guncelKatlar) {
-        const tamirIndexleri = guncelKatlar.map((item, idx) => 
-          supabase.from('kategoriler').update({ sira: idx + 1 }).eq('id', item.id)
-        );
-        await Promise.all(tamirIndexleri);
-      }
-
-      veriGetir();
-    } catch (error) {
-      console.error(error);
-      alert('Kategori silinemedi.');
-    }
-  };
-
-  // 🔄 KUSURSUZ ARDIŞIK SIRALAMA (MASS RE-INDEXING)
-  const kategoriSiraDegistir = async (kat: any, yon: 'yukari' | 'asagi') => {
-    const index = kategoriler.findIndex(k => k.id === kat.id);
-    if (index === -1) return;
-
-    const hedefIndex = yon === 'yukari' ? index - 1 : index + 1;
-    if (hedefIndex < 0 || hedefIndex >= kategoriler.length) return;
-
-    const yeniListe = [...kategoriler];
-    const [tasinanEleman] = yeniListe.splice(index, 1);
-    yeniListe.splice(hedefIndex, 0, tasinanEleman);
-
-    try {
-      // Listedeki tüm elemanları 1'den başlayarak sırayla veritabanında güncelliyoruz.
-      const tumGuncellemeler = yeniListe.map((item, idx) => {
-        return supabase
-          .from('kategoriler')
-          .update({ sira: idx + 1 })
-          .eq('id', item.id);
-      });
-
-      await Promise.all(tumGuncellemeler);
-      await veriGetir();
-    } catch (error) {
-      console.error(error);
-      alert('Sıralama güncellenirken bir hata oluştu.');
-    }
-  };
-
-  // 📦 ÜRÜN İŞLEMLERİ
-  const urunEkle = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!yeniUrun.ad || !yeniUrun.fiyat || !yeniUrun.katagori) {
-      alert('Lütfen Ad, Fiyat ve Kategori alanlarını doldurun.');
+    if (yeniForm.sifre.trim().length < 6) {
+      gosterToast('Şifre en az 6 karakter olmalıdır.', 'uyari');
       return;
     }
     try {
-      const { error } = await supabase.from('urunler').insert([{
-        ad: yeniUrun.ad.toUpperCase(),
-        fiyat: parseFloat(yeniUrun.fiyat),
-        katagori: yeniUrun.katagori,
-        resim_url: yeniUrun.resim_url,
-        aciklama: yeniUrun.aciklama,
-        sira: parseInt(yeniUrun.sira.toString()) || 0,
-        stokta: yeniUrun.stokta
-      }]);
-      if (error) throw error;
-      setYeniUrun({ ad: '', fiyat: '', katagori: '', resim_url: '', aciklama: '', sira: 0, stokta: true });
-      veriGetir();
-      alert('Yeni ürün başarıyla menüye eklendi!');
-    } catch (error) {
-      console.error(error);
-      alert('Ürün eklenirken hata oluştu.');
+      const insertData: any = {
+        ad: yeniForm.ad.trim(),
+        slug: yeniForm.slug.trim(),
+        sifre: yeniForm.sifre.trim(),
+        dizayn: yeniForm.dizayn,
+        aktif: true,
+      };
+      if (yeniForm.anlasma_baslangic) insertData.anlasma_baslangic = new Date(yeniForm.anlasma_baslangic).toISOString();
+      if (yeniForm.anlasma_bitis) insertData.anlasma_bitis = new Date(yeniForm.anlasma_bitis).toISOString();
+      if (yeniForm.iletisim_adi.trim()) insertData.iletisim_adi = yeniForm.iletisim_adi.trim();
+      if (yeniForm.iletisim_email.trim()) insertData.iletisim_email = yeniForm.iletisim_email.trim();
+      if (yeniForm.iletisim_telefon.trim()) insertData.iletisim_telefon = yeniForm.iletisim_telefon.trim();
+
+      const { error } = await supabase.from('restoranlar').insert([insertData]);
+      if (error) {
+        if (error.message.includes('duplicate')) {
+          gosterToast('Bu slug zaten kullanılıyor!', 'uyari');
+        } else {
+          throw error;
+        }
+        return;
+      }
+      setYeniForm({ ad: '', slug: '', sifre: '123', dizayn: 'siyah', anlasma_baslangic: '', anlasma_bitis: '', iletisim_adi: '', iletisim_email: '', iletisim_telefon: '' });
+      restoranlariGetir();
+      gosterToast('Restoran eklendi!');
+    } catch (error: any) {
+      gosterToast('Restoran eklenemedi: ' + error.message, 'hata');
     }
   };
 
-  const urunSil = async (id: number) => {
-    if (!confirm('Bu ürünü silmek istediğinize emin misiniz?')) return;
-    try {
-      const { error } = await supabase.from('urunler').delete().eq('id', id);
-      if (error) throw error;
-      veriGetir();
-    } catch (error) {
-      console.error(error);
-      alert('Ürün silinemedi.');
-    }
-  };
-
-  const urunGuncelle = async (e: React.FormEvent) => {
+  const restoranGuncelle = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!duzenlenen) return;
+    if (duzenlenen.sifre.length < 6) {
+      gosterToast('Şifre en az 6 karakter olmalıdır.', 'uyari');
+      return;
+    }
     try {
-      const { error } = await supabase.from('urunler').update({
-        ad: duzenlenenUrun.ad.toUpperCase(),
-        fiyat: parseFloat(duzenlenenUrun.fiyat),
-        katagori: duzenlenenUrun.katagori,
-        resim_url: duzenlenenUrun.resim_url,
-        aciklama: duzenlenenUrun.aciklama,
-        sira: parseInt(duzenlenenUrun.sira.toString()) || 0,
-        stokta: duzenlenenUrun.stokta
-      }).eq('id', duzenlenenUrun.id);
-
-      if (error) throw error;
-      setDuzenlenenUrun(null);
-      veriGetir();
-      alert('Ürün başarıyla güncellendi!');
-    } catch (error) {
-      console.error(error);
-      alert('Ürün güncellenemedi.');
+      const updateData: any = {
+        ad: duzenlenen.ad,
+        slug: duzenlenen.slug,
+        sifre: duzenlenen.sifre,
+        aktif: duzenlenen.aktif,
+        dizayn: duzenlenen.dizayn,
+        anlasma_baslangic: duzenlenen.anlasma_baslangic ? new Date(duzenlenen.anlasma_baslangic).toISOString() : null,
+        anlasma_bitis: duzenlenen.anlasma_bitis ? new Date(duzenlenen.anlasma_bitis).toISOString() : null,
+        iletisim_adi: duzenlenen.iletisim_adi || null,
+        iletisim_email: duzenlenen.iletisim_email || null,
+        iletisim_telefon: duzenlenen.iletisim_telefon || null,
+      };
+      const { error } = await supabase.from('restoranlar').update(updateData).eq('id', duzenlenen.id);
+      if (error) {
+        if (error.message.includes('duplicate')) {
+          gosterToast('Bu slug zaten kullanılıyor!', 'uyari');
+        } else {
+          throw error;
+        }
+        return;
+      }
+      setDuzenlenen(null);
+      restoranlariGetir();
+      gosterToast('Restoran güncellendi!');
+    } catch (error: any) {
+      gosterToast('Güncelleme hatası: ' + error.message, 'hata');
     }
   };
 
-  const filtrelenmisUrunler = adminAktifKategori === 'HEPSİ' 
-    ? urunler 
-    : urunler.filter(u => u.katagori === adminAktifKategori);
+  const restoranSil = async () => {
+    if (!silinecekRestoran) return;
+    try {
+      const { data: ayarlar } = await supabase.from('ayarlar').select('logo_url').eq('restoran_id', silinecekRestoran.id).single();
+      if (ayarlar?.logo_url) {
+        await storageDenSil(ayarlar.logo_url);
+      }
 
-  if (yetkiliMi !== true) {
+      const { data: urunler } = await supabase.from('urunler').select('resim_url').eq('restoran_id', silinecekRestoran.id);
+      if (urunler) {
+        for (const urun of urunler) {
+          if (urun.resim_url) {
+            await storageDenSil(urun.resim_url);
+          }
+        }
+      }
+
+      await supabase.from('ayarlar').delete().eq('restoran_id', silinecekRestoran.id);
+      await supabase.from('kategoriler').delete().eq('restoran_id', silinecekRestoran.id);
+      await supabase.from('urunler').delete().eq('restoran_id', silinecekRestoran.id);
+
+      const { error } = await supabase.from('restoranlar').delete().eq('id', silinecekRestoran.id);
+      if (error) throw error;
+      setSilinecekRestoran(null);
+      restoranlariGetir();
+    } catch (error: any) {
+      gosterToast('Silme hatası: ' + error.message, 'hata');
+    }
+  };
+
+  const menuKopyala = async () => {
+    if (!kopyalanacakKaynak || !kopyalanacakHedef) return;
+    if (kopyalanacakKaynak.id === kopyalanacakHedef.id) {
+      gosterToast('Kaynak ve hedef restoran aynı olamaz!', 'uyari');
+      return;
+    }
+    setKopyalaniyor(true);
+    try {
+      const { data: kaynakAyarlar } = await supabase.from('ayarlar').select('*').eq('restoran_id', kopyalanacakKaynak.id).single();
+      if (kaynakAyarlar) {
+        const { id: _, ...ayarlarVerisi } = kaynakAyarlar;
+        await supabase.from('ayarlar').upsert({
+          ...ayarlarVerisi,
+          restoran_id: kopyalanacakHedef.id,
+        }, { onConflict: 'restoran_id' });
+      }
+
+      const { data: kaynakKategoriler } = await supabase.from('kategoriler').select('*').eq('restoran_id', kopyalanacakKaynak.id);
+      if (kaynakKategoriler && kaynakKategoriler.length > 0) {
+        await supabase.from('kategoriler').delete().eq('restoran_id', kopyalanacakHedef.id);
+
+        for (const kat of kaynakKategoriler) {
+          const { id: _, ...katVerisi } = kat;
+          await supabase.from('kategoriler').insert({
+            ...katVerisi,
+            restoran_id: kopyalanacakHedef.id,
+          });
+        }
+
+        const { data: kaynakUrunler } = await supabase.from('urunler').select('*').eq('restoran_id', kopyalanacakKaynak.id);
+        if (kaynakUrunler && kaynakUrunler.length > 0) {
+          await supabase.from('urunler').delete().eq('restoran_id', kopyalanacakHedef.id);
+
+          const urunInsertler = kaynakUrunler.map(urun => {
+            const { id: _, ...urunVerisi } = urun;
+            return { ...urunVerisi, restoran_id: kopyalanacakHedef.id };
+          });
+          await supabase.from('urunler').insert(urunInsertler);
+        }
+      }
+
+      setKopyalanacakKaynak(null);
+      setKopyalanacakHedef(null);
+      gosterToast('Menü kopyalandı!');
+    } catch (error: any) {
+      gosterToast('Kopyalama hatası: ' + error.message, 'hata');
+    } finally {
+      setKopyalaniyor(false);
+    }
+  };
+
+  const aktiflikDegistir = async (r: Restoran) => {
+    try {
+      const { error } = await supabase.from('restoranlar').update({ aktif: !r.aktif }).eq('id', r.id);
+      if (error) throw error;
+      restoranlariGetir();
+    } catch (error: any) {
+      gosterToast('Güncelleme hatası: ' + error.message, 'hata');
+    }
+  };
+
+  const vitrinDegistir = async (r: Restoran) => {
+    try {
+      if (!r.vitrin) {
+        await supabase.from('restoranlar').update({ vitrin: false }).neq('id', r.id);
+      }
+      const { error } = await supabase.from('restoranlar').update({ vitrin: !r.vitrin }).eq('id', r.id);
+      if (error) throw error;
+      restoranlariGetir();
+    } catch (error: any) {
+      gosterToast('Vitrin güncelleme hatası: ' + error.message, 'hata');
+    }
+  };
+
+  const temizlikKontrol = async () => {
+    try {
+      const res = await fetch('/api/storage/debug');
+      const data = await res.json();
+      const sayi = data.storage?.kullanilmayan?.length || 0;
+      setKullanilmayanDosya(sayi);
+      setTemizlikGoster(true);
+      setTemizlikSonucu(null);
+    } catch (error: any) {
+      gosterToast('Kontrol hatası: ' + error.message, 'hata');
+    }
+  };
+
+  const temizlikBaslat = async () => {
+    setTemizlikYapiliyor(true);
+    setTemizlikSonucu(null);
+    try {
+      const res = await fetch('/api/storage/cleanup', { method: 'POST' });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error);
+      setTemizlikSonucu({
+        toplamDosya: data.storage.toplam,
+        kullanilanDosya: data.storage.toplam - data.storage.silinen.length,
+        kullanilmayanDosya: data.storage.silinen.length,
+        silinenDosyalar: data.storage.silinen,
+        hataliDosyalar: data.storage.hatali,
+        silinenUrunler: data.urunler.silinen.length,
+      });
+    } catch (error: any) {
+      gosterToast('Temizlik hatası: ' + error.message, 'hata');
+    } finally {
+      setTemizlikYapiliyor(false);
+    }
+  };
+
+  if (yetkiliMi === false || yetkiliMi === null) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 font-black text-xs text-slate-400 uppercase tracking-wider">
-        Güvenli Alan Kontrol Ediliyor...
+      <div className="min-h-screen flex items-center justify-center bg-[#0d0d0d]">
+        <div className="text-center space-y-4">
+          <div className="w-12 h-12 border-2 border-gold/30 border-t-gold rounded-full animate-spin mx-auto" />
+          <p className="font-heading text-gold/70 text-sm tracking-widest uppercase">Kontrol Ediliyor...</p>
+        </div>
       </div>
     );
   }
 
-  if (loading) {
-    return <div className="min-h-screen flex items-center justify-center font-bold text-gray-500">Admin Paneli Yükleniyor...</div>;
-  }
-
   return (
-    <div className="min-h-screen bg-slate-100 p-4 sm:p-6 text-slate-800">
-      
-      {/* ÜST PANEL NAV */}
-      <div className="max-w-7xl mx-auto flex justify-between items-center bg-white p-4 rounded-2xl shadow-sm mb-6">
-        <div className="flex items-center gap-2">
-          <span className="text-xl">⚙️</span>
-          <h1 className="text-lg font-black uppercase text-slate-900">Yönetim Paneli</h1>
+    <div className="min-h-screen bg-[#0d0d0d] text-neutral-200 p-4 sm:p-6">
+      <div className="max-w-5xl mx-auto space-y-6">
+
+        <div className="flex justify-between items-center bg-dark-card border border-dark-border p-4 rounded-2xl">
+          <div className="flex items-center gap-3">
+            <span className="text-xl">🛡️</span>
+            <h1 className="font-heading text-lg font-bold text-white uppercase">Süper Admin Paneli</h1>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-medium text-gold/50 uppercase">{restoranlar.length} restoran</span>
+            <button
+              onClick={async () => { await fetch('/api/superadmin/logout', { method: 'POST' }); window.location.href = '/admin/login'; }}
+              className="bg-red-500/20 hover:bg-red-500/40 text-red-400 font-bold text-xs px-4 py-2 rounded-xl transition-all border border-red-500/30"
+            >
+              ÇIKIŞ
+            </button>
+          </div>
         </div>
 
-        <Link 
-          href="/" 
-          target="_blank" 
-          className="bg-slate-800 hover:bg-slate-900 text-white px-4 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-1 shadow-sm"
-        >
-          🌐 Müşteri Ekranına Git
-        </Link>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
 
-        <button
-          onClick={() => {
-            localStorage.clear();
-            sessionStorage.clear();
-            router.push('/login');
-          }}
-          className="bg-red-500 hover:bg-red-600 text-white font-bold text-xs px-4 py-2 rounded-xl transition-all shadow-sm"
-        >
-          GÜVENLİ ÇIKIŞ
-        </button>
-      </div>
-
-      {/* 🗂️ SEKME MENÜSÜ */}
-      <div className="max-w-7xl mx-auto flex border-b border-slate-200 mb-6 bg-white rounded-xl shadow-sm overflow-hidden p-1 gap-1">
-        <button
-          type="button"
-          onClick={() => setAktifSekme('ayarlar')}
-          className={`flex-1 py-3 rounded-lg text-xs font-black uppercase tracking-wider transition-all ${
-            aktifSekme === 'ayarlar' ? 'bg-slate-900 text-white shadow-md' : 'bg-white text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-          }`}
-        >
-          ⚙️ Genel Ayarlar
-        </button>
-        <button
-          type="button"
-          onClick={() => setAktifSekme('kategoriler')}
-          className={`flex-1 py-3 rounded-lg text-xs font-black uppercase tracking-wider transition-all ${
-            aktifSekme === 'kategoriler' ? 'bg-slate-900 text-white shadow-md' : 'bg-white text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-          }`}
-        >
-          📁 Kategori Yönetimi ({kategoriler.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setAktifSekme('urunler')}
-          className={`flex-1 py-3 rounded-lg text-xs font-black uppercase tracking-wider transition-all ${
-            aktifSekme === 'urunler' ? 'bg-slate-900 text-white shadow-md' : 'bg-white text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-          }`}
-        >
-          🍔 Ürün Yönetimi ({urunler.length})
-        </button>
-      </div>
-
-      {/* 📦 ANA İÇERİK SEKMELERI */}
-      <div className="max-w-7xl mx-auto">
-        
-        {/* ================= 1. SEKME: GENEL AYARLAR ================= */}
-        {aktifSekme === 'ayarlar' && (
-          <div className="max-w-3xl mx-auto transition-all">
-            <form onSubmit={ayarKaydet} className="bg-white p-6 rounded-2xl shadow-sm space-y-4">
-              <h3 className="font-black text-sm uppercase border-b pb-2 flex items-center gap-2">📝 Genel ve Logo Ayarları</h3>
-              
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-500 uppercase">Restoran Adı</label>
-                <input type="text" value={ayarlar.restoran_adi || ''} onChange={e => setAyarlar({...ayarlar, restoran_adi: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-semibold" />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-500 uppercase">Slogan / Alt Başlık</label>
-                <input type="text" value={ayarlar.alt_baslik || ''} onChange={e => setAyarlar({...ayarlar, alt_baslik: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-semibold" />
-              </div>
-
-              <div className="grid grid-cols-1 gap-2 border-t pt-2">
+          <div className="lg:col-span-1 space-y-4 h-fit">
+            <div className="bg-dark-card border border-dark-border p-6 rounded-2xl space-y-4">
+              <h3 className="font-heading text-sm font-bold text-white uppercase border-b border-dark-border pb-2">➕ Yeni Restoran Ekle</h3>
+              <form onSubmit={restoranEkle} className="space-y-3">
                 <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-500 uppercase">Hoşgeldiniz Başlığı</label>
-                  <input type="text" value={ayarlar.hosgeldiniz_baslik || ''} onChange={e => setAyarlar({...ayarlar, hosgeldiniz_baslik: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-semibold" />
+                  <label className="text-[10px] font-bold text-neutral-500 uppercase">Restoran Adı *</label>
+                  <input
+                    type="text"
+                    value={yeniForm.ad}
+                    onChange={e => {
+                      const ad = e.target.value;
+                      setYeniForm({ ...yeniForm, ad, slug: slugUret(ad) });
+                    }}
+                    className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white focus:outline-gold/50"
+                    placeholder="Örn: Kaplan Cafe"
+                  />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-500 uppercase">Hoşgeldiniz Metni</label>
-                  <textarea value={ayarlar.hosgeldiniz_metin || ''} onChange={e => setAyarlar({...ayarlar, hosgeldiniz_metin: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm h-16 font-semibold" />
+                  <label className="text-[10px] font-bold text-neutral-500 uppercase">URL Slug *</label>
+                  <input
+                    type="text"
+                    value={yeniForm.slug}
+                    onChange={e => setYeniForm({ ...yeniForm, slug: slugUret(e.target.value) })}
+                    className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white focus:outline-gold/50"
+                  />
                 </div>
-              </div>
-
-              <div className="space-y-2 bg-slate-50 p-3 rounded-xl border">
-                <label className="text-xs font-black text-slate-600 uppercase block">Restoran Logosu (Resim Seç)</label>
-                {ayarlar.logo_url && ayarlar.logo_url.startsWith('http') && (
-                  <div className="w-20 h-20 bg-white border rounded-xl overflow-hidden mb-2 flex items-center justify-center">
-                    <img src={ayarlar.logo_url} className="w-full h-full object-contain p-1" />
-                  </div>
-                )}
-                <input 
-                  type="file" 
-                  accept="image/*" 
-                  onChange={logoYukle} 
-                  className="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-black file:bg-amber-100 file:text-amber-700 hover:file:bg-amber-200 cursor-pointer"
-                  disabled={logoYukleniyor}
-                />
-              </div>
-
-              {/* SOSYAL MEDYA PANELİ */}
-              <div className="border-t pt-2 space-y-3">
-                <h4 className="text-[10px] font-black uppercase text-slate-400 tracking-wider">🔗 Canlı mönü gösterim tercihleri</h4>
-                
-                <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
-                  <div className="flex justify-between items-center">
-                    <label className="text-[11px] font-black text-slate-600 uppercase">Instagram</label>
-                    <button 
-                      type="button"
-                      onClick={() => setAyarlar({...ayarlar, goster_instagram: !ayarlar.goster_instagram})}
-                      className={`text-[9px] font-black px-2 py-0.5 rounded uppercase ${ayarlar.goster_instagram ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
-                    >
-                      {ayarlar.goster_instagram ? 'AÇIK' : 'GİZLİ'}
-                    </button>
-                  </div>
-                  <input type="text" value={ayarlar.instagram || ''} onChange={e => setAyarlar({...ayarlar, instagram: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs" />
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-neutral-500 uppercase">Admin Şifresi *</label>
+                  <input
+                    type="text"
+                    value={yeniForm.sifre}
+                    onChange={e => setYeniForm({ ...yeniForm, sifre: e.target.value })}
+                    className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white focus:outline-gold/50"
+                  />
                 </div>
-
-                <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
-                  <div className="flex justify-between items-center">
-                    <label className="text-[11px] font-black text-slate-600 uppercase">Facebook</label>
-                    <button 
-                      type="button"
-                      onClick={() => setAyarlar({...ayarlar, goster_facebook: !ayarlar.goster_facebook})}
-                      className={`text-[9px] font-black px-2 py-0.5 rounded uppercase ${ayarlar.goster_facebook ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
-                    >
-                      {ayarlar.goster_facebook ? 'AÇIK' : 'GİZLİ'}
-                    </button>
+                <div className="space-y-2">
+                  <label className="text-[10px] font-bold text-neutral-500 uppercase">Dizayn Şablonu</label>
+                  <div className="grid grid-cols-5 gap-2">
+                    {(Object.keys(DIZAYNLAR) as DizaynTuru[]).map((tur) => (
+                      <div key={tur} className="flex flex-col gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setYeniForm({ ...yeniForm, dizayn: tur })}
+                          className={`flex flex-col items-center gap-1 p-2 rounded-xl border-2 transition-all ${
+                            yeniForm.dizayn === tur
+                              ? 'border-gold bg-gold/10'
+                              : 'border-dark-border hover:border-gold/30'
+                          }`}
+                        >
+                          <span className="text-xl">{DIZAYNLAR[tur].onizleme}</span>
+                          <span className="text-[8px] font-bold text-neutral-400 uppercase">{DIZAYNLAR[tur].ad.split(' ')[0]}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOnizlemeDizayn(tur)}
+                          className="text-[8px] font-bold text-gold/60 hover:text-gold uppercase tracking-wider transition-all"
+                        >
+                          Önizle
+                        </button>
+                      </div>
+                    ))}
                   </div>
-                  <input type="text" value={ayarlar.facebook || ''} onChange={e => setAyarlar({...ayarlar, facebook: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs" />
                 </div>
-
-                <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
-                  <div className="flex justify-between items-center">
-                    <label className="text-[11px] font-black text-slate-600 uppercase">Web Sitesi</label>
-                    <button 
-                      type="button"
-                      onClick={() => setAyarlar({...ayarlar, goster_website: !ayarlar.goster_website})}
-                      className={`text-[9px] font-black px-2 py-0.5 rounded uppercase ${ayarlar.goster_website ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
-                    >
-                      {ayarlar.goster_website ? 'AÇIK' : 'GİZLİ'}
-                    </button>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-neutral-500 uppercase">Anlaşma Başlangıç</label>
+                  <input
+                    type="date"
+                    value={yeniForm.anlasma_baslangic}
+                    onChange={e => setYeniForm({ ...yeniForm, anlasma_baslangic: e.target.value })}
+                    className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white focus:outline-gold/50"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-neutral-500 uppercase">Anlaşma Bitiş</label>
+                  <input
+                    type="date"
+                    value={yeniForm.anlasma_bitis}
+                    onChange={e => setYeniForm({ ...yeniForm, anlasma_bitis: e.target.value })}
+                    className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white focus:outline-gold/50"
+                  />
+                </div>
+                <div className="border-t border-dark-border pt-3 mt-3">
+                  <p className="text-[9px] text-gold/60 font-bold uppercase tracking-wider mb-3">İletişim Bilgileri (Zorunlu değil)</p>
+                  <div className="space-y-2">
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-neutral-500 uppercase">Yetkili Kişi</label>
+                      <input
+                        type="text"
+                        value={yeniForm.iletisim_adi}
+                        onChange={e => setYeniForm({ ...yeniForm, iletisim_adi: e.target.value })}
+                        className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white focus:outline-gold/50"
+                        placeholder="Ad Soyad"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-neutral-500 uppercase">Email</label>
+                        <input
+                          type="email"
+                          value={yeniForm.iletisim_email}
+                          onChange={e => setYeniForm({ ...yeniForm, iletisim_email: e.target.value })}
+                          className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white focus:outline-gold/50"
+                          placeholder="ornek@mail.com"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-neutral-500 uppercase">Telefon</label>
+                        <input
+                          type="tel"
+                          value={yeniForm.iletisim_telefon}
+                          onChange={e => setYeniForm({ ...yeniForm, iletisim_telefon: e.target.value })}
+                          className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white focus:outline-gold/50"
+                          placeholder="0532 123 4567"
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <input type="text" value={ayarlar.website || ''} onChange={e => setAyarlar({...ayarlar, website: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs" />
                 </div>
-
-                <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
-                  <div className="flex justify-between items-center">
-                    <label className="text-[11px] font-black text-slate-600 uppercase">Harita Konum Linki</label>
-                    <button 
-                      type="button"
-                      onClick={() => setAyarlar({...ayarlar, goster_location: !ayarlar.goster_location})}
-                      className={`text-[9px] font-black px-2 py-0.5 rounded uppercase ${ayarlar.goster_location ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
-                    >
-                      {ayarlar.goster_location ? 'AÇIK' : 'GİZLİ'}
-                    </button>
-                  </div>
-                  <input type="text" value={ayarlar.location || ''} onChange={e => setAyarlar({...ayarlar, location: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs" />
-                </div>
-
-                <div className="space-y-1 bg-slate-50 p-2 rounded-xl border">
-                  <div className="flex justify-between items-center">
-                    <label className="text-[11px] font-black text-slate-600 uppercase">Açık Adres Metni</label>
-                    <button 
-                      type="button"
-                      onClick={() => setAyarlar({...ayarlar, goster_adress: !ayarlar.goster_adress})}
-                      className={`text-[9px] font-black px-2 py-0.5 rounded uppercase ${ayarlar.goster_adress ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}
-                    >
-                      {ayarlar.goster_adress ? 'AÇIK' : 'GİZLİ'}
-                    </button>
-                  </div>
-                  <input type="text" value={ayarlar.adress || ''} onChange={e => setAyarlar({...ayarlar, adress: e.target.value})} className="w-full bg-white border p-1.5 rounded-lg text-xs font-semibold" />
-                </div>
-              </div>
-
-              <button type="submit" className="w-full bg-slate-900 text-white text-xs font-bold py-3 rounded-xl hover:bg-slate-800 transition-all uppercase tracking-wide">
-                DEĞİŞİKLİKLERİ KAYDET
-              </button>
-            </form>
-          </div>
-        )}
-
-        {/* ================= 2. SEKME: KATEGORİ YÖNETİMİ ================= */}
-        {aktifSekme === 'kategoriler' && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 transition-all">
-            {/* Kategori Ekleme Formu */}
-            <div className="md:col-span-1 bg-white p-6 rounded-2xl shadow-sm h-fit space-y-4">
-              <h3 className="font-black text-sm uppercase border-b pb-2 flex items-center gap-2">➕ Yeni Kategori</h3>
-              <form onSubmit={kategoriEkle} className="flex gap-2">
-                <input 
-                  type="text" 
-                  placeholder="YENİ KATEGORİ ADI" 
-                  value={yeniKategoriAd}
-                  onChange={e => setYeniKategoriAd(e.target.value)}
-                  className="flex-1 bg-slate-50 border p-2 rounded-xl text-sm font-bold uppercase placeholder:text-slate-300 focus:outline-amber-500"
-                />
-                <button type="submit" className="bg-amber-500 text-white font-bold text-base px-5 rounded-xl hover:bg-amber-600 transition-all">+</button>
+                <button type="submit" className="w-full bg-gold text-dark font-bold text-xs py-3 rounded-xl hover:bg-gold-light transition-all uppercase tracking-wide">
+                  RESTORAN EKLE
+                </button>
               </form>
             </div>
 
-            {/* Kategori Listesi */}
-            <div className="md:col-span-2 bg-white p-6 rounded-2xl shadow-sm space-y-4">
-              <h3 className="font-black text-sm uppercase border-b pb-2 flex items-center gap-2">📁 Mevcut Kategoriler</h3>
-              <div className="divide-y overflow-y-auto pr-1 space-y-2">
-                {kategoriler.length === 0 ? (
-                  <p className="text-xs text-slate-400 font-bold py-4">Henüz kategori eklenmemiş.</p>
-                ) : (
-                  kategoriler.map((kat) => {
-                    const isEditing = duzenlenenKategori && duzenlenenKategori.id === kat.id;
-
-                    return (
-                      <div key={kat.id} className="py-2">
-                        {isEditing ? (
-                          /* 📝 SATIR İÇİ INPUT FORMU */
-                          <form onSubmit={kategoriGuncelle} className="flex flex-col sm:flex-row items-center gap-2 bg-amber-50/60 p-3 rounded-xl border border-amber-200 transition-all">
-                            <input 
-                              type="text" 
-                              value={duzenlenenKategori.ad} 
-                              onChange={e => setDuzenlenenKategori({...duzenlenenKategori, ad: e.target.value})}
-                              className="w-full sm:flex-1 bg-white border p-2 rounded-xl text-xs font-black uppercase text-slate-800 focus:outline-amber-500"
-                            />
-                            <div className="flex items-center gap-1 shrink-0 w-full sm:w-auto justify-end">
-                              <label className="text-[10px] font-bold text-slate-400 uppercase mr-1">Sıra:</label>
-                              <input 
-                                type="number" 
-                                value={duzenlenenKategori.sira || 0} 
-                                onChange={e => setDuzenlenenKategori({...duzenlenenKategori, sira: e.target.value})}
-                                className="w-16 bg-white border p-2 rounded-xl text-xs font-bold text-center focus:outline-amber-500"
-                              />
-                            </div>
-                            <div className="flex gap-1 w-full sm:w-auto">
-                              <button type="submit" className="flex-1 bg-green-600 hover:bg-green-700 text-white font-bold text-xs px-3 py-2 rounded-lg transition-all">Kaydet</button>
-                              <button type="button" onClick={() => setDuzenlenenKategori(null)} className="flex-1 bg-slate-200 hover:bg-slate-300 text-slate-600 font-bold text-xs px-3 py-2 rounded-lg transition-all">İptal</button>
-                            </div>
-                          </form>
-                        ) : (
-                          /* 👁️ NORMAL GÖRÜNÜM */
-                          <div className="flex justify-between items-center bg-slate-50 p-3 rounded-xl hover:bg-slate-100/80 transition-all border border-slate-100">
-                            <div className="flex items-center gap-4">
-                              {/* 🔼🔽 KİTLESEL YENİDEN SIRALAMA OKLARI */}
-                              <div className="flex flex-col gap-0.5 shrink-0 bg-white border rounded-lg p-1 shadow-sm">
-                                <button 
-                                  type="button" 
-                                  onClick={() => kategoriSiraDegistir(kat, 'yukari')}
-                                  className="text-slate-500 hover:text-amber-600 transition-colors text-xs p-0.5 leading-none"
-                                  title="Yukarı Taşı"
-                                >
-                                  🔼
-                                </button>
-                                <button 
-                                  type="button" 
-                                  onClick={() => kategoriSiraDegistir(kat, 'asagi')}
-                                  className="text-slate-500 hover:text-amber-600 transition-colors text-xs p-0.5 leading-none"
-                                  title="Aşağı Taşı"
-                                >
-                                  🔽
-                                </button>
-                              </div>
-
-                              <div className="flex flex-col">
-                                <span className="text-xs font-black uppercase text-slate-800 tracking-tight">{kat.ad}</span>
-                                <span className="text-[10px] text-slate-400 font-bold bg-white px-1.5 py-0.5 rounded border border-slate-200/60 w-fit mt-0.5">Sıra: {kat.sira}</span>
-                              </div>
-                            </div>
-
-                            <div className="flex gap-3 shrink-0">
-                              <button 
-                                type="button" 
-                                onClick={() => setDuzenlenenKategori(kat)} 
-                                className="text-amber-600 hover:text-amber-700 text-xs font-bold transition-all"
-                              >
-                                Düzenle
-                              </button>
-                              <button 
-                                type="button" 
-                                onClick={() => kategoriSil(kat.id)} 
-                                className="text-red-500 hover:text-red-700 text-xs font-bold transition-all"
-                              >
-                                Sil
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })
-                )}
+            <div className="bg-dark-card border border-dark-border p-6 rounded-2xl space-y-4">
+              <h3 className="font-heading text-sm font-bold text-white uppercase border-b border-dark-border pb-2">📋 Menü Kopyala</h3>
+              <p className="text-[10px] text-neutral-500 font-medium">Benzer menüye sahip restoranların kategorilerini ve ürünlerini kopyalar.</p>
+              <div className="space-y-2">
+                <label className="text-[10px] font-bold text-neutral-500 uppercase">Kaynak Restoran</label>
+                <select
+                  value={kopyalanacakKaynak?.id || ''}
+                  onChange={e => {
+                    const r = restoranlar.find(x => x.id === e.target.value);
+                    setKopyalanacakKaynak(r || null);
+                  }}
+                  className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white"
+                >
+                  <option value="">Seçiniz...</option>
+                  {restoranlar.map(r => <option key={r.id} value={r.id}>{r.ad}</option>)}
+                </select>
               </div>
+              <div className="space-y-2">
+                <label className="text-[10px] font-bold text-neutral-500 uppercase">Hedef Restoran</label>
+                <select
+                  value={kopyalanacakHedef?.id || ''}
+                  onChange={e => {
+                    const r = restoranlar.find(x => x.id === e.target.value);
+                    setKopyalanacakHedef(r || null);
+                  }}
+                  className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white"
+                >
+                  <option value="">Seçiniz...</option>
+                  {restoranlar.map(r => <option key={r.id} value={r.id}>{r.ad}</option>)}
+                </select>
+              </div>
+              {kopyalanacakKaynak && kopyalanacakHedef && kopyalanacakKaynak.id !== kopyalanacakHedef.id && (
+                <div className="bg-gold/10 border border-gold/30 rounded-xl p-3 text-[10px] text-gold font-medium">
+                  ⚠️ <strong>{kopyalanacakHedef.ad}</strong> menüsüne ait mevcut kategoriler ve ürünler <strong>silinecek</strong>, <strong>{kopyalanacakKaynak.ad}</strong> menüsü kopyalanacak.
+                </div>
+              )}
+              <button
+                onClick={menuKopyala}
+                disabled={!kopyalanacakKaynak || !kopyalanacakHedef || kopyalanacakKaynak.id === kopyalanacakHedef.id || kopyalaniyor}
+                className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-neutral-700 disabled:text-neutral-500 text-white font-bold text-xs py-3 rounded-xl transition-all uppercase tracking-wide"
+              >
+                {kopyalaniyor ? 'Kopyalanıyor...' : '📋 MENÜYÜ KOPYALA'}
+              </button>
             </div>
           </div>
-        )}
 
-        {/* ================= 3. SEKME: ÜRÜN YÖNETİMİ ================= */}
-        {aktifSekme === 'urunler' && (
-          <div className="space-y-6 transition-all">
-            
-            {/* Kategori Filtre Butonları */}
-            <div className="bg-white p-4 rounded-2xl shadow-sm flex gap-2 overflow-x-auto min-h-[64px] items-center scrollbar-none">
-              <button 
-                onClick={() => setAdminAktifKategori('HEPSİ')}
-                className={`px-4 py-1.5 rounded-xl font-bold text-xs uppercase tracking-wide transition-all shrink-0 ${adminAktifKategori === 'HEPSİ' ? 'bg-amber-500 text-white shadow-sm' : 'bg-slate-50 text-slate-500 hover:bg-slate-100'}`}
-              >
-                HEPSİ
-              </button>
-              {kategoriler.map((kat) => (
-                <button
-                  key={kat.id}
-                  type="button"
-                  onClick={() => setAdminAktifKategori(kat.ad)}
-                  className={`px-4 py-1.5 rounded-xl font-bold text-xs uppercase tracking-wide transition-all shrink-0 ${adminAktifKategori === kat.ad ? 'bg-amber-500 text-white shadow-sm' : 'bg-slate-50 text-slate-500 hover:bg-slate-100'}`}
-                >
-                  {kat.ad}
-                </button>
-              ))}
-            </div>
-
-            {/* Ürün Listesi */}
-            <div className="space-y-3">
-              <h3 className="font-black text-sm uppercase text-slate-500 tracking-wider px-2">📦 Menü Ürünleri ({filtrelenmisUrunler.length})</h3>
-              
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {filtrelenmisUrunler.map((urun) => (
-                  <div 
-                    key={urun.id}
-                    onClick={() => setSeciliDetayUrun(urun)}
-                    className="bg-white p-4 rounded-2xl shadow-sm border border-transparent hover:border-amber-300 transition-all flex items-center justify-between cursor-pointer"
-                  >
-                    <div className="flex items-center gap-4">
-                      <div className="w-14 h-14 bg-slate-50 rounded-xl overflow-hidden border shrink-0 flex items-center justify-center text-xl">
-                        {urun.resim_url ? <img src={urun.resim_url} className="w-full h-full object-cover" /> : '🍽️'}
-                      </div>
-                      <div>
-                        <h4 className="font-black text-sm uppercase text-slate-900">{urun.ad}</h4>
-                        <div className="flex items-center gap-2 mt-0.5">
-                          <span className="text-xs text-amber-600 font-bold">{urun.fiyat} TL</span>
-                          <span className="bg-slate-100 text-slate-500 font-black text-[9px] px-1.5 py-0.5 rounded uppercase">{urun.katagori}</span>
-                          
-                          {urun.stokta === false ? (
-                            <span className="bg-red-100 text-red-600 font-black text-[9px] px-2 py-0.5 rounded uppercase border border-red-200 tracking-wide animate-pulse">
-                              🚨 STOKTA YOK
+          <div className="lg:col-span-2 space-y-4">
+            <h3 className="font-heading text-sm font-bold text-white uppercase">📋 Tüm Restoranlar</h3>
+            {loading ? (
+              <div className="text-center py-12">
+                <div className="w-8 h-8 border-2 border-gold/30 border-t-gold rounded-full animate-spin mx-auto" />
+              </div>
+            ) : restoranlar.length === 0 ? (
+              <div className="text-center py-12 bg-dark-card border border-dark-border rounded-2xl">
+                <p className="text-4xl mb-2">🏪</p>
+                <p className="text-neutral-500 font-medium text-sm">Henüz restoran eklenmemiş</p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {restoranlar.map(r => {
+                  const anlasmKontrol = anlasmaKontrol(r.anlasma_bitis);
+                  return (
+                    <div key={r.id} className="bg-dark-card border border-dark-border rounded-2xl p-4 space-y-3">
+                      <div className="flex items-center gap-4">
+                        {r.logo_url ? (
+                          <div className="w-14 h-14 rounded-full overflow-hidden flex-shrink-0 img-circle-shadow">
+                            <img src={r.logo_url} alt={r.ad} className="w-full h-full object-cover" />
+                          </div>
+                        ) : (
+                          <div className="w-14 h-14 rounded-full bg-dark-surface flex items-center justify-center text-xl flex-shrink-0 border border-dark-border">
+                            🍽️
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <h4 className="font-heading text-base font-bold text-white truncate">{r.ad}</h4>
+                            {r.vitrin && (
+                              <span className="text-[9px] font-bold text-amber-400 bg-amber-950/50 border border-amber-900/50 px-2 py-0.5 rounded uppercase">Vitrin</span>
+                            )}
+                            {r.aktif ? (
+                              <span className="text-[9px] font-bold text-green-400 bg-green-950/50 border border-green-900/50 px-2 py-0.5 rounded uppercase">Aktif</span>
+                            ) : (
+                              <span className="text-[9px] font-bold text-red-400 bg-red-950/50 border border-red-900/50 px-2 py-0.5 rounded uppercase">Pasif</span>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-neutral-500 font-medium uppercase tracking-wider mt-0.5">/{r.slug}</p>
+                          <div className="flex items-center gap-2 mt-1 flex-wrap">
+                            <span className={`text-[9px] font-bold ${anlasmKontrol.renk} uppercase`}>
+                              📅 {anlasmKontrol.durum}
                             </span>
-                          ) : (
-                            <span className="bg-green-100 text-green-700 font-black text-[9px] px-2 py-0.5 rounded uppercase">
-                              Stokta Var
-                            </span>
-                          )}
+                            {r.anlasma_baslangic && (
+                              <span className="text-[9px] text-neutral-600">
+                                ({new Date(r.anlasma_baslangic).toLocaleDateString('tr-TR')} — {r.anlasma_bitis ? new Date(r.anlasma_bitis).toLocaleDateString('tr-TR') : '?'})
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <Link
+                            href={`/${r.slug}`}
+                            target="_blank"
+                            className="bg-dark-surface border border-dark-border text-neutral-400 hover:text-gold hover:border-gold/30 font-bold text-[10px] px-3 py-1.5 rounded-lg transition-all"
+                          >
+                            👁️ Menü
+                          </Link>
+                          <Link
+                            href={`/${r.slug}/admin`}
+                            target="_blank"
+                            className="bg-dark-surface border border-dark-border text-neutral-400 hover:text-gold hover:border-gold/30 font-bold text-[10px] px-3 py-1.5 rounded-lg transition-all"
+                          >
+                            ⚙️ Admin
+                          </Link>
                         </div>
                       </div>
+
+                      <div className="flex items-center gap-2 pt-2 border-t border-dark-border">
+                        <button
+                          onClick={() => vitrinDegistir(r)}
+                          className={`font-bold text-[10px] px-3 py-1.5 rounded-lg border transition-all ${
+                            r.vitrin
+                              ? 'bg-amber-950/30 border-amber-900/50 text-amber-400 hover:bg-amber-950/50'
+                              : 'bg-dark-surface border-dark-border text-neutral-500 hover:text-amber-400 hover:border-amber-900/50'
+                          }`}
+                        >
+                          {r.vitrin ? '⭐ Vitrin' : '☆ Vitrin Yap'}
+                        </button>
+
+                        <button
+                          onClick={() => aktiflikDegistir(r)}
+                          className={`font-bold text-[10px] px-3 py-1.5 rounded-lg border transition-all ${
+                            r.aktif
+                              ? 'bg-green-950/30 border-green-900/50 text-green-400 hover:bg-green-950/50'
+                              : 'bg-red-950/30 border-red-900/50 text-red-400 hover:bg-red-950/50'
+                          }`}
+                        >
+                          {r.aktif ? '✅ Aktif' : '❌ Pasif'}
+                        </button>
+
+                        <button
+                          onClick={() => setDuzenlenen(r)}
+                          className="font-bold text-[10px] px-3 py-1.5 rounded-lg border bg-dark-surface border-dark-border text-neutral-400 hover:text-gold hover:border-gold/30 transition-all"
+                        >
+                          ✏️ Düzenle
+                        </button>
+
+                        <button
+                          onClick={() => setSilinecekRestoran(r)}
+                          className="font-bold text-[10px] px-3 py-1.5 rounded-lg border bg-red-950/30 border-red-900/50 text-red-400 hover:bg-red-950/50 transition-all ml-auto"
+                        >
+                          🗑️ Sil
+                        </button>
+                      </div>
                     </div>
-                    
-                    <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                      <button type="button" onClick={() => setDuzenlenenUrun(urun)} className="bg-amber-50 text-amber-700 font-bold text-xs px-3 py-1.5 rounded-lg border border-amber-200 hover:bg-amber-100 transition-all">Düzenle</button>
-                      <button type="button" onClick={() => urunSil(urun.id)} className="bg-red-50 text-red-600 font-bold text-xs px-3 py-1.5 rounded-lg border border-red-100 hover:bg-red-100 transition-all">Sil</button>
-                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="max-w-5xl mx-auto mt-6">
+        <div className="bg-dark-card border border-dark-border rounded-2xl overflow-hidden">
+          <button
+            onClick={temizlikKontrol}
+            className="w-full flex items-center justify-between p-4 hover:bg-dark-surface transition-colors"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-purple-950/50 border border-purple-900/50 flex items-center justify-center">
+                <span className="text-lg">🗄️</span>
+              </div>
+              <div className="text-left">
+                <p className="text-xs font-bold text-white">Depolama Temizle</p>
+                <p className="text-[10px] text-neutral-500">Kullanılmayan resimleri temizle</p>
+              </div>
+            </div>
+            <span className="text-neutral-500 text-sm">›</span>
+          </button>
+        </div>
+      </div>
+
+      {duzenlenen && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <form onSubmit={restoranGuncelle} className="bg-dark-card border border-dark-border w-full max-w-lg rounded-2xl p-6 space-y-4 relative max-h-[90vh] overflow-y-auto">
+            <h3 className="font-heading text-lg font-bold text-white uppercase border-b border-dark-border pb-2">✏️ Restoran Düzenle</h3>
+            <button type="button" onClick={() => setDuzenlenen(null)} className="absolute top-4 right-4 text-neutral-500 hover:text-white text-lg">✕</button>
+
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold text-neutral-500 uppercase">Restoran Adı</label>
+              <input type="text" value={duzenlenen.ad} onChange={e => setDuzenlenen({ ...duzenlenen, ad: e.target.value })} className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white" />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold text-neutral-500 uppercase">URL Slug</label>
+              <input type="text" value={duzenlenen.slug} onChange={e => setDuzenlenen({ ...duzenlenen, slug: slugUret(e.target.value) })} className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white" />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold text-neutral-500 uppercase">Admin Şifresi</label>
+              <input type="text" value={duzenlenen.sifre} onChange={e => setDuzenlenen({ ...duzenlenen, sifre: e.target.value })} className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white" />
+            </div>
+            <div className="space-y-2">
+              <label className="text-[10px] font-bold text-neutral-500 uppercase">Dizayn Şablonu</label>
+              <div className="grid grid-cols-5 gap-2">
+                {(Object.keys(DIZAYNLAR) as DizaynTuru[]).map((tur) => (
+                  <div key={tur} className="flex flex-col gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setDuzenlenen({ ...duzenlenen, dizayn: tur })}
+                      className={`flex flex-col items-center gap-1 p-2 rounded-xl border-2 transition-all ${
+                        duzenlenen.dizayn === tur
+                          ? 'border-gold bg-gold/10'
+                          : 'border-dark-border hover:border-gold/30'
+                      }`}
+                    >
+                      <span className="text-xl">{DIZAYNLAR[tur].onizleme}</span>
+                      <span className="text-[8px] font-bold text-neutral-400 uppercase">{DIZAYNLAR[tur].ad.split(' ')[0]}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOnizlemeDizayn(tur)}
+                      className="text-[8px] font-bold text-gold/60 hover:text-gold uppercase tracking-wider transition-all"
+                    >
+                      Önizle
+                    </button>
                   </div>
                 ))}
               </div>
             </div>
-
-            {/* YENİ ÜRÜN EKLEME FORMU */}
-            <form onSubmit={urunEkle} className="bg-white p-6 rounded-2xl shadow-sm space-y-4">
-              <h3 className="font-black text-sm uppercase border-b pb-2">➕ Yeni Ürün Ekleme Paneli</h3>
-              
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-500 uppercase">Ürün Adı *</label>
-                  <input type="text" value={yeniUrun.ad} onChange={e => setYeniUrun({...yeniUrun, ad: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-semibold focus:outline-amber-500" placeholder="Örn: ADANA KEBAP" />
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold text-neutral-500 uppercase">Anlaşma Başlangıç Tarihi</label>
+              <input
+                type="date"
+                value={duzenlenen.anlasma_baslangic ? duzenlenen.anlasma_baslangic.split('T')[0] : ''}
+                onChange={e => setDuzenlenen({ ...duzenlenen, anlasma_baslangic: e.target.value ? new Date(e.target.value).toISOString() : null })}
+                className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold text-neutral-500 uppercase">Anlaşma Bitiş Tarihi</label>
+              <input
+                type="date"
+                value={duzenlenen.anlasma_bitis ? duzenlenen.anlasma_bitis.split('T')[0] : ''}
+                onChange={e => setDuzenlenen({ ...duzenlenen, anlasma_bitis: e.target.value ? new Date(e.target.value).toISOString() : null })}
+                className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white"
+              />
+              {duzenlenen.anlasma_bitis && (
+                <div className={`text-[10px] font-bold mt-1 ${anlasmaKontrol(duzenlenen.anlasma_bitis).renk}`}>
+                  📅 {anlasmaKontrol(duzenlenen.anlasma_bitis).durum}
                 </div>
+              )}
+            </div>
+            <div className="border-t border-dark-border pt-3">
+              <p className="text-[9px] text-gold/60 font-bold uppercase tracking-wider mb-3">İletişim Bilgileri</p>
+              <div className="space-y-2">
                 <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-500 uppercase">Fiyat * (TL)</label>
-                  <input type="number" step="0.01" value={yeniUrun.fiyat} onChange={e => setYeniUrun({...yeniUrun, fiyat: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-semibold focus:outline-amber-500" />
+                  <label className="text-[10px] font-bold text-neutral-500 uppercase">Yetkili Kişi</label>
+                  <input
+                    type="text"
+                    value={duzenlenen.iletisim_adi || ''}
+                    onChange={e => setDuzenlenen({ ...duzenlenen, iletisim_adi: e.target.value })}
+                    className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white"
+                    placeholder="Ad Soyad"
+                  />
                 </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-500 uppercase">Sıralama No (Sıra)</label>
-                  <input type="number" value={yeniUrun.sira} onChange={e => setYeniUrun({...yeniUrun, sira: parseInt(e.target.value) || 0})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-semibold focus:outline-amber-500" />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-500 uppercase">Kategori Seçimi *</label>
-                  <select value={yeniUrun.katagori} onChange={e => setYeniUrun({...yeniUrun, katagori: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-bold text-slate-700 focus:outline-amber-500">
-                    <option value="">KATEGORİ SEÇİNİZ</option>
-                    {kategoriler.map(k => <option key={k.id} value={k.ad}>{k.ad}</option>)}
-                  </select>
-                </div>
-                
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-500 uppercase block">Ürün Görseli</label>
-                  <div className="flex items-center gap-2 border bg-slate-50 p-1.5 rounded-xl">
-                    <input 
-                      type="file" 
-                      accept="image/*" 
-                      onChange={(e) => urunResmiYukle(e, 'yeni')}
-                      className="w-full text-xs text-slate-500 file:mr-2 file:py-1 file:px-2 cursor-pointer"
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-bold text-neutral-500 uppercase">Email</label>
+                    <input
+                      type="email"
+                      value={duzenlenen.iletisim_email || ''}
+                      onChange={e => setDuzenlenen({ ...duzenlenen, iletisim_email: e.target.value })}
+                      className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white"
+                      placeholder="ornek@mail.com"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-bold text-neutral-500 uppercase">Telefon</label>
+                    <input
+                      type="tel"
+                      value={duzenlenen.iletisim_telefon || ''}
+                      onChange={e => setDuzenlenen({ ...duzenlenen, iletisim_telefon: e.target.value })}
+                      className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-sm font-medium text-white"
+                      placeholder="0532 123 4567"
                     />
                   </div>
                 </div>
-
-                <div className="flex items-center gap-2 pt-4">
-                  <input 
-                    type="checkbox" 
-                    id="yeniUrunStokta"
-                    checked={yeniUrun.stokta} 
-                    onChange={e => setYeniUrun({...yeniUrun, stokta: e.target.checked})} 
-                    className="w-4 h-4 text-amber-500 border-slate-300 rounded cursor-pointer accent-amber-500" 
-                  />
-                  <label htmlFor="yeniUrunStokta" className="text-xs font-black text-slate-700 uppercase cursor-pointer select-none">Ürün Stokta Var</label>
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-500 uppercase">Ürün Açıklaması</label>
-                <textarea value={yeniUrun.aciklama} onChange={e => setYeniUrun({...yeniUrun, aciklama: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm h-20 font-semibold focus:outline-amber-500" />
-              </div>
-
-              <button type="submit" className="w-full bg-amber-500 hover:bg-amber-600 text-white font-black text-xs py-3 rounded-xl shadow-sm transition-all uppercase tracking-wider">
-                YENİ ÜRÜNÜ MENÜYE EKLE
-              </button>
-            </form>
-
-          </div>
-        )}
-
-      </div>
-
-      {/* ================= MODALLAR ================= */}
-
-      {/* MODAL - ÜRÜN DÜZENLEME */}
-      {duzenlenenUrun && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <form onSubmit={urunGuncelle} className="bg-white w-full max-w-lg rounded-3xl p-6 shadow-2xl space-y-4 relative">
-            <h3 className="text-lg font-black text-slate-900 uppercase border-b pb-2">✏️ Ürünü Düzenle</h3>
-            
-            <div className="space-y-1">
-              <label className="text-xs font-bold text-slate-500 uppercase">Ürün Adı</label>
-              <input type="text" value={duzenlenenUrun.ad} onChange={e => setDuzenlenenUrun({...duzenlenenUrun, ad: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-bold" />
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-500 uppercase">Fiyat (TL)</label>
-                <input type="number" step="0.01" value={duzenlenenUrun.fiyat} onChange={e => setDuzenlenenUrun({...duzenlenenUrun, fiyat: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-bold" />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-500 uppercase">Kategori</label>
-                <select value={duzenlenenUrun.katagori} onChange={e => setDuzenlenenUrun({...duzenlenenUrun, katagori: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-bold text-slate-700">
-                  {kategoriler.map(k => <option key={k.id} value={k.ad}>{k.ad}</option>)}
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-500 uppercase">Sıralama No</label>
-                <input type="number" value={duzenlenenUrun.sira || 0} onChange={e => setDuzenlenenUrun({...duzenlenenUrun, sira: parseInt(e.target.value) || 0})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm font-bold" />
               </div>
             </div>
-
-            <div className="space-y-1 bg-slate-50 p-3 rounded-xl border">
-              <label className="text-xs font-bold text-slate-500 uppercase block">Ürün Görselini Değiştir</label>
-              <input 
-                type="file" 
-                accept="image/*" 
-                onChange={(e) => urunResmiYukle(e, 'duzenle')}
-                className="w-full text-xs text-slate-500"
+            <div className="flex items-center gap-2 pt-1">
+              <input
+                type="checkbox"
+                checked={duzenlenen.aktif}
+                onChange={e => setDuzenlenen({ ...duzenlenen, aktif: e.target.checked })}
+                className="w-4 h-4 accent-gold cursor-pointer"
               />
+              <label className="text-xs font-bold text-neutral-400 uppercase cursor-pointer select-none">Aktif</label>
             </div>
-
-            <div className="space-y-1 flex items-center gap-2 py-2">
-              <input 
-                type="checkbox" 
-                id="duzenleUrunStokta"
-                checked={duzenlenenUrun.stokta ?? false} 
-                onChange={e => setDuzenlenenUrun({...duzenlenenUrun, stokta: e.target.checked})} 
-                className="w-4 h-4 text-amber-500 border-slate-300 rounded cursor-pointer accent-amber-500" 
-              />
-              <label htmlFor="duzenleUrunStokta" className="text-xs font-black text-slate-700 uppercase cursor-pointer select-none">Ürün Stokta Var (Müşteriye Göster)</label>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-xs font-bold text-slate-500 uppercase">Açıklama</label>
-              <textarea value={duzenlenenUrun.aciklama || ''} onChange={e => setDuzenlenenUrun({...duzenlenenUrun, aciklama: e.target.value})} className="w-full bg-slate-50 border p-2 rounded-xl text-sm h-20" />
-            </div>
-
             <div className="flex gap-3 pt-2">
-              <button type="button" onClick={() => setDuzenlenenUrun(null)} className="flex-1 bg-slate-100 text-slate-600 font-bold text-xs py-3 rounded-xl">İPTAL</button>
-              <button type="submit" className="flex-1 bg-amber-500 text-white font-bold text-xs py-3 rounded-xl">DEĞİŞİKLİKLERİ KAYDET</button>
+              <button type="button" onClick={() => setDuzenlenen(null)} className="flex-1 bg-dark-surface border border-dark-border text-neutral-400 font-bold text-xs py-3 rounded-xl hover:bg-dark-card transition-all">İPTAL</button>
+              <button type="submit" className="flex-1 bg-gold text-dark font-bold text-xs py-3 rounded-xl hover:bg-gold-light transition-all uppercase">KAYDET</button>
             </div>
           </form>
         </div>
       )}
 
-      {/* MODAL - ÜRÜN DETAY GÖSTERİMİ */}
-      {seciliDetayUrun && !duzenlenenUrun && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" onClick={() => setSeciliDetayUrun(null)}>
-          <div className="bg-white w-full max-w-md rounded-3xl overflow-hidden shadow-2xl relative" onClick={e => e.stopPropagation()}>
-            <button type="button" onClick={() => setSeciliDetayUrun(null)} className="absolute top-3 right-3 bg-black/50 text-white w-8 h-8 rounded-full flex items-center justify-center text-sm font-black z-10">✕</button>
-            <div className="w-full h-64 bg-slate-100 relative">
-              {seciliDetayUrun.resim_url ? <img src={seciliDetayUrun.resim_url} alt={seciliDetayUrun.ad} className="w-full h-full object-cover" /> : <div className="w-full h-full flex items-center justify-center text-5xl">🍽️</div>}
+      {silinecekRestoran && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-dark-card border border-dark-border w-full max-w-sm rounded-2xl p-6 space-y-4 text-center">
+            <div className="w-16 h-16 mx-auto rounded-full bg-red-950/30 border border-red-900/50 flex items-center justify-center">
+              <span className="text-3xl">🗑️</span>
             </div>
-            <div className="p-6 space-y-4">
-              <div className="flex items-center gap-2">
-                <span className="bg-amber-100 text-amber-800 font-black text-[10px] px-2.5 py-1 rounded-lg uppercase">{seciliDetayUrun.katagori}</span>
-                <span className={`font-black text-[10px] px-2.5 py-1 rounded-lg uppercase ${seciliDetayUrun.stokta !== false ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
-                  {seciliDetayUrun.stokta !== false ? 'Stokta Var' : 'Stokta Yok'}
-                </span>
-              </div>
-              <h3 className="text-xl font-black text-slate-900 uppercase pt-1">{seciliDetayUrun.ad}</h3>
-              {seciliDetayUrun.aciklama && <p className="text-xs text-slate-500 font-semibold bg-slate-50 p-3 rounded-xl border">{seciliDetayUrun.aciklama}</p>}
-              <div className="flex items-center justify-between pt-2 border-t">
-                <span className="text-xs font-bold text-slate-400 uppercase">Fiyat</span>
-                <span className="text-2xl font-black text-amber-600">{seciliDetayUrun.fiyat} TL</span>
-              </div>
+            <div className="space-y-1">
+              <h3 className="font-heading text-lg font-bold text-white uppercase">Restoranı Sil</h3>
+              <p className="text-sm text-neutral-400">
+                <strong className="text-white">{silinecekRestoran.ad}</strong> restoranını ve tüm menü verilerini silmek istediğinize emin misiniz?
+              </p>
+              <p className="text-[10px] text-red-400 font-bold uppercase">Bu işlem geri alınamaz!</p>
+            </div>
+            <div className="flex gap-3">
+              <button
+                onClick={() => setSilinecekRestoran(null)}
+                className="flex-1 bg-dark-surface border border-dark-border text-neutral-400 font-bold text-xs py-3 rounded-xl hover:bg-dark-card transition-all"
+              >
+                İPTAL
+              </button>
+              <button
+                onClick={restoranSil}
+                className="flex-1 bg-red-600 hover:bg-red-700 text-white font-bold text-xs py-3 rounded-xl transition-all uppercase"
+              >
+                EVET, SİL
+              </button>
             </div>
           </div>
         </div>
       )}
 
+      {onizlemeDizayn && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl relative" style={{ backgroundColor: DIZAYNLAR[onizlemeDizayn].bg }}>
+            <button
+              onClick={() => setOnizlemeDizayn(null)}
+              className="absolute top-3 right-3 z-10 w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold transition-all border"
+              style={{ backgroundColor: DIZAYNLAR[onizlemeDizayn].bgCard, borderColor: DIZAYNLAR[onizlemeDizayn].border, color: DIZAYNLAR[onizlemeDizayn].textMuted }}
+            >
+              ✕
+            </button>
+
+            <div className="px-4 pt-8 pb-4 text-center" style={{ background: `linear-gradient(to bottom, ${DIZAYNLAR[onizlemeDizayn].goldBg}, transparent)` }}>
+              <div className="w-16 h-16 mx-auto rounded-full mb-3 flex items-center justify-center text-3xl border-2" style={{ borderColor: DIZAYNLAR[onizlemeDizayn].gold, backgroundColor: DIZAYNLAR[onizlemeDizayn].bgCard }}>
+                🍽️
+              </div>
+              <h2 className="font-heading text-xl font-bold" style={{ color: DIZAYNLAR[onizlemeDizayn].text }}>Örnek Restoran</h2>
+              <p className="text-[10px] mt-1 uppercase tracking-widest" style={{ color: `${DIZAYNLAR[onizlemeDizayn].gold}99` }}>Lezzetlerimiz Sizi Bekliyor</p>
+            </div>
+
+            <div className="px-4 pb-2">
+              <div className="flex gap-1.5 overflow-hidden">
+                <button className="px-3 py-1.5 rounded-lg text-[9px] font-bold uppercase shrink-0" style={{ backgroundColor: DIZAYNLAR[onizlemeDizayn].gold, color: DIZAYNLAR[onizlemeDizayn].bg }}>
+                  TÜMÜ
+                </button>
+                <button className="px-3 py-1.5 rounded-lg text-[9px] font-bold uppercase shrink-0 border" style={{ backgroundColor: DIZAYNLAR[onizlemeDizayn].bgCard, borderColor: DIZAYNLAR[onizlemeDizayn].border, color: DIZAYNLAR[onizlemeDizayn].textMuted }}>
+                  BAŞLANGIÇ
+                </button>
+                <button className="px-3 py-1.5 rounded-lg text-[9px] font-bold uppercase shrink-0 border" style={{ backgroundColor: DIZAYNLAR[onizlemeDizayn].bgCard, borderColor: DIZAYNLAR[onizlemeDizayn].border, color: DIZAYNLAR[onizlemeDizayn].textMuted }}>
+                  ANA YEMEK
+                </button>
+              </div>
+            </div>
+
+            <div className="px-4 py-4 space-y-3">
+              <div className="flex items-center gap-3 p-3 rounded-xl border" style={{ backgroundColor: DIZAYNLAR[onizlemeDizayn].bgCard, borderColor: DIZAYNLAR[onizlemeDizayn].border }}>
+                <div className="w-14 h-14 rounded-lg flex items-center justify-center text-2xl" style={{ backgroundColor: DIZAYNLAR[onizlemeDizayn].bg }}>🥗</div>
+                <div className="flex-1 min-w-0">
+                  <h4 className="font-heading text-sm font-bold truncate" style={{ color: DIZAYNLAR[onizlemeDizayn].text }}>Çoban Salata</h4>
+                  <p className="text-[9px] mt-0.5 truncate" style={{ color: DIZAYNLAR[onizlemeDizayn].textMuted }}>Taze mevsim yeşillikleri</p>
+                </div>
+                <span className="font-heading text-sm font-bold shrink-0" style={{ color: DIZAYNLAR[onizlemeDizayn].gold }}>80 ₺</span>
+              </div>
+
+              <div className="flex items-center gap-3 p-3 rounded-xl border" style={{ backgroundColor: DIZAYNLAR[onizlemeDizayn].bgCard, borderColor: DIZAYNLAR[onizlemeDizayn].border }}>
+                <div className="w-14 h-14 rounded-lg flex items-center justify-center text-2xl" style={{ backgroundColor: DIZAYNLAR[onizlemeDizayn].bg }}>🥩</div>
+                <div className="flex-1 min-w-0">
+                  <h4 className="font-heading text-sm font-bold truncate" style={{ color: DIZAYNLAR[onizlemeDizayn].text }}>Izgara Köfte</h4>
+                  <p className="text-[9px] mt-0.5 truncate" style={{ color: DIZAYNLAR[onizlemeDizayn].textMuted }}>Özel baharatlı el yapımı</p>
+                </div>
+                <span className="font-heading text-sm font-bold shrink-0" style={{ color: DIZAYNLAR[onizlemeDizayn].gold }}>180 ₺</span>
+              </div>
+
+              <div className="flex items-center gap-3 p-3 rounded-xl border" style={{ backgroundColor: DIZAYNLAR[onizlemeDizayn].bgCard, borderColor: DIZAYNLAR[onizlemeDizayn].border }}>
+                <div className="w-14 h-14 rounded-lg flex items-center justify-center text-2xl" style={{ backgroundColor: DIZAYNLAR[onizlemeDizayn].bg }}>🍰</div>
+                <div className="flex-1 min-w-0">
+                  <h4 className="font-heading text-sm font-bold truncate" style={{ color: DIZAYNLAR[onizlemeDizayn].text }}>Tiramisu</h4>
+                  <p className="text-[9px] mt-0.5 truncate" style={{ color: DIZAYNLAR[onizlemeDizayn].textMuted }}>İtalyan usulü</p>
+                </div>
+                <span className="font-heading text-sm font-bold shrink-0" style={{ color: DIZAYNLAR[onizlemeDizayn].gold }}>120 ₺</span>
+              </div>
+            </div>
+
+            <div className="px-4 pb-6 text-center">
+              <div className="rounded-xl p-3 border" style={{ backgroundColor: DIZAYNLAR[onizlemeDizayn].bgCard, borderColor: DIZAYNLAR[onizlemeDizayn].border }}>
+                <p className="text-[8px] font-bold uppercase tracking-widest mb-1.5" style={{ color: `${DIZAYNLAR[onizlemeDizayn].gold}80` }}>İletişim</p>
+                <div className="flex justify-center gap-2">
+                  <span className="text-[8px] px-2 py-1 rounded border" style={{ borderColor: DIZAYNLAR[onizlemeDizayn].border, color: DIZAYNLAR[onizlemeDizayn].textAlt }}>📸 Instagram</span>
+                  <span className="text-[8px] px-2 py-1 rounded border" style={{ borderColor: DIZAYNLAR[onizlemeDizayn].border, color: DIZAYNLAR[onizlemeDizayn].textAlt }}>📍 Yol Tarifi</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="text-center pb-4 px-4">
+              <p className="text-[8px] font-bold" style={{ color: DIZAYNLAR[onizlemeDizayn].textMuted }}>{DIZAYNLAR[onizlemeDizayn].ad} Dizaynı</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {temizlikGoster && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-dark-card border border-dark-border w-full max-w-md rounded-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-dark-border pb-3">
+              <h3 className="font-heading text-base font-bold text-white uppercase">🗄️ Depolama Temizle</h3>
+              <button onClick={() => { setTemizlikGoster(false); setTemizlikSonucu(null); }} className="text-neutral-500 hover:text-white text-lg">✕</button>
+            </div>
+
+            {!temizlikSonucu ? (
+              <>
+                <div className="text-center py-4">
+                  <div className="w-16 h-16 mx-auto rounded-full bg-purple-950/30 border border-purple-900/50 flex items-center justify-center mb-3">
+                    <span className="text-3xl">🗄️</span>
+                  </div>
+                  {kullanilmayanDosya > 0 ? (
+                    <div className="space-y-1">
+                      <p className="text-white font-bold text-lg">{kullanilmayanDosya} kullanılmayan dosya bulundu</p>
+                      <p className="text-neutral-400 text-sm">Bu dosyalar silinecek</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <p className="text-green-400 font-bold text-lg">Temizlenecek dosya yok</p>
+                      <p className="text-neutral-400 text-sm">Tüm dosyalar kullanımda</p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex gap-3">
+                  <button
+                    onClick={() => { setTemizlikGoster(false); setKullanilmayanDosya(0); }}
+                    className="flex-1 bg-dark-surface border border-dark-border text-neutral-400 font-bold text-xs py-3 rounded-xl hover:bg-dark-card transition-all"
+                  >
+                    İPTAL
+                  </button>
+                  <button
+                    onClick={temizlikBaslat}
+                    disabled={kullanilmayanDosya === 0 || temizlikYapiliyor}
+                    className="flex-1 bg-purple-600 hover:bg-purple-700 disabled:bg-neutral-700 disabled:text-neutral-500 text-white font-bold text-xs py-3 rounded-xl transition-all uppercase"
+                  >
+                    {temizlikYapiliyor ? 'Temizleniyor...' : '🗑️ SİL'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-center py-4 space-y-3">
+                  <div className="w-16 h-16 mx-auto rounded-full bg-green-950/30 border border-green-900/50 flex items-center justify-center">
+                    <span className="text-3xl">✅</span>
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-white font-bold">Temizlik tamamlandı!</p>
+                    <div className="text-sm text-neutral-400 space-y-1">
+                      <p>Toplam dosya: <span className="text-white font-bold">{temizlikSonucu.toplamDosya}</span></p>
+                      <p>Kullanımda: <span className="text-green-400 font-bold">{temizlikSonucu.kullanilanDosya}</span></p>
+                      <p>Silinen dosya: <span className="text-red-400 font-bold">{temizlikSonucu.silinenDosyalar.length}</span></p>
+                      {temizlikSonucu.silinenUrunler > 0 && (
+                        <p>Silinen ürün: <span className="text-red-400 font-bold">{temizlikSonucu.silinenUrunler}</span></p>
+                      )}
+                      {temizlikSonucu.hataliDosyalar.length > 0 && (
+                        <p>Hatalı: <span className="text-orange-400 font-bold">{temizlikSonucu.hataliDosyalar.length}</span></p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => { setTemizlikGoster(false); setTemizlikSonucu(null); restoranlariGetir(); }}
+                  className="w-full bg-dark-surface border border-dark-border text-neutral-400 font-bold text-xs py-3 rounded-xl hover:bg-dark-card transition-all"
+                >
+                  TAMAM
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 🔔 TOAST */}
+      {toast && (
+        <div className="fixed bottom-6 right-6 z-[9999] animate-fade-in-up">
+          <div className={`flex items-center gap-3 px-5 py-3 rounded-2xl shadow-2xl border backdrop-blur-sm ${
+            toast.tur === 'basari' ? 'bg-green-50 border-green-200 text-green-800' :
+            toast.tur === 'hata' ? 'bg-red-50 border-red-200 text-red-800' :
+            'bg-amber-50 border-amber-200 text-amber-800'
+          }`}>
+            <span className="text-lg">
+              {toast.tur === 'basari' ? '✅' : toast.tur === 'hata' ? '❌' : '⚠️'}
+            </span>
+            <span className="text-xs font-bold">{toast.mesaj}</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
