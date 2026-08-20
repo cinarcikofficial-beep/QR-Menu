@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 import { dosyaAdiniCikar } from '@/lib/supabase';
 
 export async function GET(request: NextRequest) {
@@ -8,16 +8,16 @@ export async function GET(request: NextRequest) {
     if (superAdmin !== 'true') {
       return NextResponse.json({ error: 'Yetkisiz erişim' }, { status: 401 });
     }
-    const { data: dosyalar } = await supabaseAdmin.storage
+    const { data: dosyalar } = await getSupabaseAdmin().storage
       .from('menu-resimleri')
       .list('', { limit: 1000, sortBy: { column: 'name', order: 'asc' } });
 
     const storageDosyalari = (dosyalar || []).filter(d => d.name && d.id).map(d => d.name);
 
-    const { data: ayarlar } = await supabaseAdmin.from('ayarlar').select('restoran_id, logo_url');
-    const { data: kategoriler } = await supabaseAdmin.from('kategoriler').select('id, ad, restoran_id');
-    const { data: urunler } = await supabaseAdmin.from('urunler').select('id, ad, resim_url, katagori, restoran_id');
-    const { data: restoranlar } = await supabaseAdmin.from('restoranlar').select('id, ad, slug, aktif');
+    const { data: ayarlar } = await getSupabaseAdmin().from('ayarlar').select('restoran_id, logo_url');
+    const { data: kategoriler } = await getSupabaseAdmin().from('kategoriler').select('id, ad, restoran_id');
+    const { data: urunler } = await getSupabaseAdmin().from('urunler').select('id, ad, resim_url, katagori, restoran_id');
+    const { data: restoranlar } = await getSupabaseAdmin().from('restoranlar').select('id, ad, slug, aktif');
 
     const gecerliKategoriler = new Set(
       (kategoriler || []).map(k => `${k.restoran_id}:${k.ad}`)

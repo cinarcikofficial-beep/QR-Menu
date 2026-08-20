@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 import { dosyaAdiniCikar } from '@/lib/supabase';
 
 async function tumDosyalariListele(): Promise<string[]> {
-  const { data } = await supabaseAdmin.storage
+  const { data } = await getSupabaseAdmin().storage
     .from('menu-resimleri')
     .list('', { limit: 1000, sortBy: { column: 'name', order: 'asc' } });
 
@@ -28,7 +28,7 @@ export async function POST(request: NextRequest) {
 
     const kullanilanDosyalar = new Set<string>();
 
-    const { data: ayarlar } = await supabaseAdmin.from('ayarlar').select('logo_url');
+    const { data: ayarlar } = await getSupabaseAdmin().from('ayarlar').select('logo_url');
     if (ayarlar) {
       for (const ayar of ayarlar) {
         const dosya = dosyaAdiniCikar(ayar.logo_url);
@@ -36,7 +36,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const { data: urunResimleri } = await supabaseAdmin.from('urunler').select('resim_url');
+    const { data: urunResimleri } = await getSupabaseAdmin().from('urunler').select('resim_url');
     if (urunResimleri) {
       for (const urun of urunResimleri) {
         const dosya = dosyaAdiniCikar(urun.resim_url);
@@ -47,7 +47,7 @@ export async function POST(request: NextRequest) {
     const kullanilmayanDosyalar = storageDosyalari.filter(d => !kullanilanDosyalar.has(d));
 
     for (const dosya of kullanilmayanDosyalar) {
-      const { error } = await supabaseAdmin.storage.from('menu-resimleri').remove([dosya]);
+      const { error } = await getSupabaseAdmin().storage.from('menu-resimleri').remove([dosya]);
       if (error) {
         sonuc.storage.hatali.push(dosya);
       } else {
@@ -56,9 +56,9 @@ export async function POST(request: NextRequest) {
     }
 
     // 2. GEÇERSİZ ÜRÜN TEMİZLİĞİ
-    const { data: tumKategoriler } = await supabaseAdmin.from('kategoriler').select('id, ad, restoran_id');
-    const { data: tumUrunler } = await supabaseAdmin.from('urunler').select('id, katagori, restoran_id, resim_url');
-    const { data: aktifRestoranlar } = await supabaseAdmin.from('restoranlar').select('id').eq('aktif', true);
+    const { data: tumKategoriler } = await getSupabaseAdmin().from('kategoriler').select('id, ad, restoran_id');
+    const { data: tumUrunler } = await getSupabaseAdmin().from('urunler').select('id, katagori, restoran_id, resim_url');
+    const { data: aktifRestoranlar } = await getSupabaseAdmin().from('restoranlar').select('id').eq('aktif', true);
 
     if (tumUrunler && tumUrunler.length > 0) {
       sonuc.urunler.toplam = tumUrunler.length;
@@ -77,9 +77,9 @@ export async function POST(request: NextRequest) {
         if (!kategoriVar || !restoranAktif) {
           if (urun.resim_url) {
             const dosya = dosyaAdiniCikar(urun.resim_url);
-            if (dosya) await supabaseAdmin.storage.from('menu-resimleri').remove([dosya]);
+            if (dosya) await getSupabaseAdmin().storage.from('menu-resimleri').remove([dosya]);
           }
-          const { error } = await supabaseAdmin.from('urunler').delete().eq('id', urun.id);
+          const { error } = await getSupabaseAdmin().from('urunler').delete().eq('id', urun.id);
           if (error) {
             sonuc.urunler.hatali.push(`Ürün #${urun.id}: ${error.message}`);
           } else {
