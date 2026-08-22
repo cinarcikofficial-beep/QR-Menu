@@ -1,9 +1,35 @@
 'use client';
 import { useEffect, useState, useCallback } from 'react';
 import { useRouter, useParams } from 'next/navigation';
-import { supabase, getRestoranBySlug, storageDenSil } from '@/lib/supabase';
+import { supabase, getRestoranBySlug } from '@/lib/supabase';
 import { resimKompres, logoIcinAyarlar, urunResmiIcinAyarlar } from '@/lib/imageCompress';
 import Link from 'next/link';
+
+async function storageUpload(dosyaAdi: string, dosya: Blob): Promise<string> {
+  const arrayBuffer = await dosya.arrayBuffer();
+  const base64 = btoa(String.fromCharCode(...new Uint8Array(arrayBuffer)));
+  const res = await fetch('/api/admin/storage', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      operation: 'upload',
+      dosyaAdi,
+      dosya: { base64, contentType: dosya.type },
+    }),
+  });
+  const result = await res.json();
+  if (!result.success) throw new Error(result.error);
+  return result.publicUrl;
+}
+
+async function storageSil(url: string | null): Promise<void> {
+  if (!url) return;
+  await fetch('/api/admin/storage', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ operation: 'delete', url }),
+  });
+}
 
 export default function AdminPaneli() {
   const router = useRouter();
@@ -124,17 +150,23 @@ export default function AdminPaneli() {
       let { data: ayarData } = await supabase.from('ayarlar').select('*').eq('restoran_id', id).single();
 
       if (!ayarData) {
-        const { error: insertError } = await supabase.from('ayarlar').insert([{
-          restoran_id: id,
-          restoran_adi: restoranAd || '',
-          goster_website: true,
-          goster_instagram: true,
-          goster_facebook: true,
-          goster_location: true,
-          goster_adress: true,
-          goster_google_yorum: true,
-        }]);
-        if (!insertError) {
+        const insertRes = await fetch('/api/admin/ayarlar', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            restoran_id: id,
+            operation: 'insert',
+            restoran_adi: restoranAd || '',
+            goster_website: true,
+            goster_instagram: true,
+            goster_facebook: true,
+            goster_location: true,
+            goster_adress: true,
+            goster_google_yorum: true,
+          }),
+        });
+        const insertResult = await insertRes.json();
+        if (insertResult.success) {
           const { data: yeniData } = await supabase.from('ayarlar').select('*').eq('restoran_id', id).single();
           if (yeniData) ayarData = yeniData;
         }
@@ -174,29 +206,22 @@ export default function AdminPaneli() {
       const dosyaUzantisi = sikistirilmis.type === 'image/webp' ? 'webp' : 'jpg';
       const temizDosyaAdi = `logo-${Date.now()}.${dosyaUzantisi}`;
 
-      const { error: uploadError } = await supabase.storage
-        .from('menu-resimleri')
-        .upload(temizDosyaAdi, sikistirilmis, { cacheControl: '31536000', upsert: true });
+      const publicUrl = await storageUpload(temizDosyaAdi, sikistirilmis);
+      const guncelUrl = `${publicUrl}?t=${Date.now()}`;
 
-      if (uploadError) throw uploadError;
-
-      const { data: publicUrlData } = supabase.storage.from('menu-resimleri').getPublicUrl(temizDosyaAdi);
-
-      if (publicUrlData?.publicUrl) {
-        const guncelUrl = `${publicUrlData.publicUrl}?t=${Date.now()}`;
-        if (ayarlar.logo_url) {
-          await storageDenSil(ayarlar.logo_url);
-        }
-        setAyarlar((prev: any) => ({ ...prev, logo_url: guncelUrl }));
-
-        const { error: dbError } = await supabase
-          .from('ayarlar')
-          .update({ logo_url: guncelUrl })
-          .eq('restoran_id', restoranId!);
-
-        if (dbError) throw dbError;
-        gosterToast('Logo başarıyla güncellendi!');
+      if (ayarlar.logo_url) {
+        await storageSil(ayarlar.logo_url);
       }
+      setAyarlar((prev: any) => ({ ...prev, logo_url: guncelUrl }));
+
+      const dbRes = await fetch('/api/admin/ayarlar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restoran_id: restoranId, operation: 'update', data: { logo_url: guncelUrl } }),
+      });
+      const dbResult = await dbRes.json();
+      if (!dbResult.success) throw new Error(dbResult.error);
+      gosterToast('Logo başarıyla güncellendi!');
     } catch (error: any) {
       gosterToast('Logo güncellenemedi: ' + error.message, 'hata');
     } finally {
@@ -217,26 +242,18 @@ export default function AdminPaneli() {
       const dosyaUzantisi = sikistirilmis.type === 'image/webp' ? 'webp' : 'jpg';
       const temizDosyaAdi = `urun-${Date.now()}.${dosyaUzantisi}`;
 
-      const { error: uploadError } = await supabase.storage
-        .from('menu-resimleri')
-        .upload(temizDosyaAdi, sikistirilmis, { cacheControl: '31536000', upsert: true });
+      const publicUrl = await storageUpload(temizDosyaAdi, sikistirilmis);
+      const urunGorselUrl = `${publicUrl}?t=${Date.now()}`;
 
-      if (uploadError) throw uploadError;
-
-      const { data: publicUrlData } = supabase.storage.from('menu-resimleri').getPublicUrl(temizDosyaAdi);
-
-      if (publicUrlData?.publicUrl) {
-        const urunGorselUrl = publicUrlData.publicUrl;
-        if (mod === 'yeni') {
-          setYeniUrun(prev => ({ ...prev, resim_url: urunGorselUrl }));
-        } else if (mod === 'duzenle' && duzenlenenUrun) {
-          if (duzenlenenUrun.resim_url) {
-            await storageDenSil(duzenlenenUrun.resim_url);
-          }
-          setDuzenlenenUrun((prev: any) => ({ ...prev, resim_url: urunGorselUrl }));
+      if (mod === 'yeni') {
+        setYeniUrun(prev => ({ ...prev, resim_url: urunGorselUrl }));
+      } else if (mod === 'duzenle' && duzenlenenUrun) {
+        if (duzenlenenUrun.resim_url) {
+          await storageSil(duzenlenenUrun.resim_url);
         }
-        gosterToast('Ürün resmi yüklendi!');
+        setDuzenlenenUrun((prev: any) => ({ ...prev, resim_url: urunGorselUrl }));
       }
+      gosterToast('Ürün resmi yüklendi!');
     } catch (error: any) {
       gosterToast('Resim yüklenemedi: ' + error.message, 'hata');
     } finally {
@@ -248,11 +265,13 @@ export default function AdminPaneli() {
   const ayarKaydet = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const { error } = await supabase.from('ayarlar').upsert({
-        ...ayarlar,
-        restoran_id: restoranId,
-      }, { onConflict: 'restoran_id' });
-      if (error) throw error;
+      const saveRes = await fetch('/api/admin/ayarlar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...ayarlar, restoran_id: restoranId, operation: 'upsert' }),
+      });
+      const saveResult = await saveRes.json();
+      if (!saveResult.success) throw new Error(saveResult.error);
       gosterToast('Tüm değişiklikler başarıyla kaydedildi!');
     } catch (error) {
       gosterToast('Ayarlar kaydedilirken hata oluştu.', 'hata');
@@ -265,8 +284,13 @@ export default function AdminPaneli() {
     if (!yeniKategoriAd.trim()) return;
     try {
       const yeniSira = kategoriler.length + 1;
-      const { error } = await supabase.from('kategoriler').insert([{ ad: yeniKategoriAd.toUpperCase(), sira: yeniSira, restoran_id: restoranId }]);
-      if (error) throw error;
+      const res = await fetch('/api/admin/kategoriler', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restoran_id: restoranId, operation: 'insert', data: { ad: yeniKategoriAd.toUpperCase(), sira: yeniSira, restoran_id: restoranId } }),
+      });
+      const result = await res.json();
+      if (!result.success) throw new Error(result.error);
       setYeniKategoriAd('');
       veriGetir();
     } catch (error) {
@@ -282,30 +306,41 @@ export default function AdminPaneli() {
       const eskiAd = eskiKategori?.ad;
       const yeniAd = duzenlenenKategori.ad.toUpperCase();
 
-      const { error: katError } = await supabase.from('kategoriler').update({
-        ad: yeniAd,
-        sira: parseInt(duzenlenenKategori.sira) || 0
-      }).eq('id', duzenlenenKategori.id);
-
-      if (katError) throw katError;
+      const katRes = await fetch('/api/admin/kategoriler', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          restoran_id: restoranId,
+          operation: 'update',
+          data: { id: duzenlenenKategori.id, ad: yeniAd, sira: parseInt(duzenlenenKategori.sira) || 0 },
+        }),
+      });
+      const katResult = await katRes.json();
+      if (!katResult.success) throw new Error(katResult.error);
 
       if (eskiAd && eskiAd !== yeniAd) {
-        const { error: urunError } = await supabase
-          .from('urunler')
-          .update({ katagori: yeniAd })
-          .eq('katagori', eskiAd)
-          .eq('restoran_id', restoranId!);
-        
-        if (urunError) throw urunError;
+        const urunRes = await fetch('/api/admin/urunler', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            restoran_id: restoranId,
+            operation: 'updateByFilter',
+            data: { katagori: yeniAd },
+            filters: { katagori: eskiAd, restoran_id: restoranId },
+          }),
+        });
+        const urunResult = await urunRes.json();
+        if (!urunResult.success) throw new Error(urunResult.error);
       }
 
-      // El ile sıra numarası değiştirilirse de çakışmaları çözüp listeyi 1'den N'e mühürler
       const { data: guncelKatlar } = await supabase.from('kategoriler').select('*').eq('restoran_id', restoranId!).order('sira', { ascending: true }).order('id', { ascending: true });
       if (guncelKatlar) {
-        const tamirIndexleri = guncelKatlar.map((item, idx) => 
-          supabase.from('kategoriler').update({ sira: idx + 1 }).eq('id', item.id)
-        );
-        await Promise.all(tamirIndexleri);
+        const tamirItems = guncelKatlar.map((item, idx) => ({ id: item.id, sira: idx + 1 }));
+        await fetch('/api/admin/kategoriler', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ restoran_id: restoranId, operation: 'bulkUpdate', items: tamirItems }),
+        });
       }
 
       setDuzenlenenKategori(null);
@@ -331,29 +366,47 @@ export default function AdminPaneli() {
         const digerVarMi = kategoriler.some(k => k.ad === 'DİĞER');
         if (!digerVarMi) {
           const maxSira = kategoriler.reduce((max, k) => Math.max(max, k.sira || 0), 0);
-          await supabase.from('kategoriler').insert([{
-            ad: 'DİĞER',
-            sira: maxSira + 1,
-            restoran_id: restoranId
-          }]);
+          await fetch('/api/admin/kategoriler', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              restoran_id: restoranId,
+              operation: 'insert',
+              data: { ad: 'DİĞER', sira: maxSira + 1, restoran_id: restoranId },
+            }),
+          });
         }
 
-        const tasiGuncellemeler = kategoridekiUrunler.map(urun => {
-          return supabase.from('urunler').update({ katagori: 'DİĞER', stokta: false }).eq('id', urun.id);
-        });
-        await Promise.all(tasiGuncellemeler);
+        const tasiPromises = kategoridekiUrunler.map(urun =>
+          fetch('/api/admin/urunler', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              restoran_id: restoranId,
+              operation: 'update',
+              data: { id: urun.id, katagori: 'DİĞER', stokta: false },
+            }),
+          })
+        );
+        await Promise.all(tasiPromises);
       }
 
-      const { error } = await supabase.from('kategoriler').delete().eq('id', id);
-      if (error) throw error;
+      const delRes = await fetch('/api/admin/kategoriler', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restoran_id: restoranId, operation: 'delete', data: { id } }),
+      });
+      const delResult = await delRes.json();
+      if (!delResult.success) throw new Error(delResult.error);
 
-      // Bir kategori silindiğinde arada boşluk kalmaması için tüm listeyi yeniden indeksler
       const { data: guncelKatlar } = await supabase.from('kategoriler').select('*').eq('restoran_id', restoranId!).order('sira', { ascending: true }).order('id', { ascending: true });
       if (guncelKatlar) {
-        const tamirIndexleri = guncelKatlar.map((item, idx) => 
-          supabase.from('kategoriler').update({ sira: idx + 1 }).eq('id', item.id)
-        );
-        await Promise.all(tamirIndexleri);
+        const tamirItems = guncelKatlar.map((item, idx) => ({ id: item.id, sira: idx + 1 }));
+        await fetch('/api/admin/kategoriler', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ restoran_id: restoranId, operation: 'bulkUpdate', items: tamirItems }),
+        });
       }
 
       veriGetir();
@@ -401,17 +454,26 @@ export default function AdminPaneli() {
       const ayniKategoridekiUrunler = urunler.filter(u => u.katagori === yeniUrun.katagori);
       const maxSira = ayniKategoridekiUrunler.reduce((max, u) => Math.max(max, u.sira || 0), 0);
 
-      const { error } = await supabase.from('urunler').insert([{
-        ad: yeniUrun.ad.toUpperCase(),
-        fiyat: parseFloat(yeniUrun.fiyat),
-        katagori: yeniUrun.katagori,
-        resim_url: yeniUrun.resim_url,
-        aciklama: yeniUrun.aciklama,
-        sira: maxSira + 1,
-        stokta: yeniUrun.stokta,
-        restoran_id: restoranId
-      }]);
-      if (error) throw error;
+      const res = await fetch('/api/admin/urunler', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          restoran_id: restoranId,
+          operation: 'insert',
+          data: {
+            ad: yeniUrun.ad.toUpperCase(),
+            fiyat: parseFloat(yeniUrun.fiyat),
+            katagori: yeniUrun.katagori,
+            resim_url: yeniUrun.resim_url,
+            aciklama: yeniUrun.aciklama,
+            sira: maxSira + 1,
+            stokta: yeniUrun.stokta,
+            restoran_id: restoranId,
+          },
+        }),
+      });
+      const result = await res.json();
+      if (!result.success) throw new Error(result.error);
       setYeniUrun({ ad: '', fiyat: '', katagori: '', resim_url: '', aciklama: '', sira: 0, stokta: true });
       veriGetir();
       gosterToast('Yeni ürün menüye eklendi!');
@@ -425,10 +487,15 @@ export default function AdminPaneli() {
     try {
       const silinecekUrun = urunler.find(u => u.id === id);
       if (silinecekUrun?.resim_url) {
-        await storageDenSil(silinecekUrun.resim_url);
+        await storageSil(silinecekUrun.resim_url);
       }
-      const { error } = await supabase.from('urunler').delete().eq('id', id);
-      if (error) throw error;
+      const delRes = await fetch('/api/admin/urunler', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restoran_id: restoranId, operation: 'delete', data: { id } }),
+      });
+      const delResult = await delRes.json();
+      if (!delResult.success) throw new Error(delResult.error);
       veriGetir();
     } catch (error) {
       gosterToast('Ürün silinemedi.', 'hata');
@@ -448,17 +515,26 @@ export default function AdminPaneli() {
         guncelSira = maxSira + 1;
       }
 
-      const { error } = await supabase.from('urunler').update({
-        ad: duzenlenenUrun.ad.toUpperCase(),
-        fiyat: parseFloat(duzenlenenUrun.fiyat),
-        katagori: duzenlenenUrun.katagori,
-        resim_url: duzenlenenUrun.resim_url,
-        aciklama: duzenlenenUrun.aciklama,
-        sira: guncelSira,
-        stokta: duzenlenenUrun.stokta
-      }).eq('id', duzenlenenUrun.id);
-
-      if (error) throw error;
+      const res = await fetch('/api/admin/urunler', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          restoran_id: restoranId,
+          operation: 'update',
+          data: {
+            id: duzenlenenUrun.id,
+            ad: duzenlenenUrun.ad.toUpperCase(),
+            fiyat: parseFloat(duzenlenenUrun.fiyat),
+            katagori: duzenlenenUrun.katagori,
+            resim_url: duzenlenenUrun.resim_url,
+            aciklama: duzenlenenUrun.aciklama,
+            sira: guncelSira,
+            stokta: duzenlenenUrun.stokta,
+          },
+        }),
+      });
+      const result = await res.json();
+      if (!result.success) throw new Error(result.error);
       setDuzenlenenUrun(null);
       veriGetir();
       gosterToast('Ürün güncellendi!');
@@ -476,28 +552,34 @@ export default function AdminPaneli() {
     if (!(await onayIste('Tüm ayarlar sıfırlanacak! Devam etmek istiyor musunuz?'))) return;
     try {
       if (ayarlar.logo_url) {
-        await storageDenSil(ayarlar.logo_url);
+        await storageSil(ayarlar.logo_url);
       }
-      const { error } = await supabase.from('ayarlar').update({
-        restoran_adi: '',
-        alt_baslik: '',
-        hosgeldiniz_baslik: '',
-        hosgeldiniz_metin: '',
-        logo_url: '',
-        website: '',
-        instagram: '',
-        facebook: '',
-        location: '',
-        adress: '',
-        google_yorum_url: '',
-        goster_website: true,
-        goster_instagram: true,
-        goster_facebook: true,
-        goster_location: true,
-        goster_adress: true,
-        goster_google_yorum: true,
-      }).eq('restoran_id', restoranId!);
-      if (error) throw error;
+      const dbRes = await fetch('/api/admin/ayarlar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          restoran_id: restoranId,
+          restoran_adi: '',
+          alt_baslik: '',
+          hosgeldiniz_baslik: '',
+          hosgeldiniz_metin: '',
+          logo_url: '',
+          website: '',
+          instagram: '',
+          facebook: '',
+          location: '',
+          adress: '',
+          google_yorum_url: '',
+          goster_website: true,
+          goster_instagram: true,
+          goster_facebook: true,
+          goster_location: true,
+          goster_adress: true,
+          goster_google_yorum: true,
+        }),
+      });
+      const dbResult = await dbRes.json();
+      if (!dbResult.success) throw new Error(dbResult.error);
       setAyarlar({
         restoran_adi: '',
         alt_baslik: '',
@@ -526,8 +608,13 @@ export default function AdminPaneli() {
   const kategorileriSifirla = async () => {
     if (!(await onayIste('TÜM kategoriler silinecek! Bu işlem geri alınamaz. Devam etmek istiyor musunuz?'))) return;
     try {
-      const { error } = await supabase.from('kategoriler').delete().eq('restoran_id', restoranId!);
-      if (error) throw error;
+      const res = await fetch('/api/admin/kategoriler', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restoran_id: restoranId, operation: 'deleteByRestoran' }),
+      });
+      const result = await res.json();
+      if (!result.success) throw new Error(result.error);
       setKategoriler([]);
       gosterToast('Tüm kategoriler silindi!');
     } catch (error) {
@@ -540,11 +627,16 @@ export default function AdminPaneli() {
     try {
       for (const urun of urunler) {
         if (urun.resim_url) {
-          await storageDenSil(urun.resim_url);
+          await storageSil(urun.resim_url);
         }
       }
-      const { error } = await supabase.from('urunler').delete().eq('restoran_id', restoranId!);
-      if (error) throw error;
+      const res = await fetch('/api/admin/urunler', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restoran_id: restoranId, operation: 'deleteByRestoran' }),
+      });
+      const result = await res.json();
+      if (!result.success) throw new Error(result.error);
       setUrunler([]);
       gosterToast('Tüm ürünler silindi!');
     } catch (error) {
@@ -558,14 +650,13 @@ export default function AdminPaneli() {
         .filter(u => u.katagori === kategoriAd)
         .sort((a, b) => (a.sira || 0) - (b.sira || 0));
 
-      const guncellemeler = kategoridekiUrunler.map((urun, idx) => {
-        return supabase
-          .from('urunler')
-          .update({ sira: idx + 1 })
-          .eq('id', urun.id);
+      const items = kategoridekiUrunler.map((urun, idx) => ({ id: urun.id, sira: idx + 1 }));
+      await fetch('/api/admin/urunler', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restoran_id: restoranId, operation: 'bulkUpdate', items }),
       });
 
-      await Promise.all(guncellemeler);
       await veriGetir();
     } catch (error) {
       gosterToast('Sıralama güncellenirken hata oluştu.', 'hata');
@@ -574,7 +665,7 @@ export default function AdminPaneli() {
 
   const tumUrunleriSirala = async () => {
     try {
-      const tumGuncellemeler: Promise<any>[] = [];
+      const tumItems: { id: number; sira: number }[] = [];
 
       for (const kat of kategoriler) {
         const kategoridekiUrunler = urunler
@@ -582,13 +673,16 @@ export default function AdminPaneli() {
           .sort((a, b) => (a.sira || 0) - (b.sira || 0));
 
         kategoridekiUrunler.forEach((urun, idx) => {
-          tumGuncellemeler.push(
-            supabase.from('urunler').update({ sira: idx + 1 }).eq('id', urun.id)
-          );
+          tumItems.push({ id: urun.id, sira: idx + 1 });
         });
       }
 
-      await Promise.all(tumGuncellemeler);
+      await fetch('/api/admin/urunler', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restoran_id: restoranId, operation: 'bulkUpdate', items: tumItems }),
+      });
+
       await veriGetir();
       gosterToast('Tüm ürünler sıralandı!');
     } catch (error) {
@@ -754,8 +848,8 @@ export default function AdminPaneli() {
               <div className="space-y-2 bg-slate-50 p-3 rounded-xl border">
                 <label className="text-xs font-black text-slate-600 uppercase block">Restoran Logosu (Resim Seç)</label>
                 {ayarlar.logo_url && ayarlar.logo_url.startsWith('http') && (
-                  <div className="w-20 h-20 bg-white border rounded-xl overflow-hidden mb-2 flex items-center justify-center">
-                    <img src={ayarlar.logo_url} className="w-full h-full object-contain p-1" />
+                  <div className="w-24 h-24 bg-white border-2 border-slate-200 rounded-2xl overflow-hidden mb-2 flex items-center justify-center shadow-sm">
+                    <img src={ayarlar.logo_url} className="w-full h-full object-contain p-2" />
                   </div>
                 )}
                 <label className="flex flex-col items-center justify-center w-full h-20 border-2 border-dashed border-amber-300 rounded-xl bg-amber-50/50 hover:bg-amber-100/50 transition-all cursor-pointer group">

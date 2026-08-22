@@ -1,9 +1,18 @@
 'use client';
 import { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { supabase, storageDenSil } from '@/lib/supabase';
+import { supabase } from '@/lib/supabase';
 import { DIZAYNLAR, DizaynTuru } from '@/lib/dizayn';
 import Link from 'next/link';
+
+async function storageSil(url: string | null): Promise<void> {
+  if (!url) return;
+  await fetch('/api/admin/storage', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ operation: 'delete', url }),
+  });
+}
 
 type Restoran = {
   id: string;
@@ -170,12 +179,17 @@ export default function SuperAdminPanel() {
       if (yeniForm.iletisim_email.trim()) insertData.iletisim_email = yeniForm.iletisim_email.trim();
       if (yeniForm.iletisim_telefon.trim()) insertData.iletisim_telefon = yeniForm.iletisim_telefon.trim();
 
-      const { error } = await supabase.from('restoranlar').insert([insertData]);
-      if (error) {
-        if (error.message.includes('duplicate')) {
+      const res = await fetch('/api/superadmin/restoranlar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operation: 'insert', data: insertData }),
+      });
+      const result = await res.json();
+      if (!result.success) {
+        if (result.error?.includes('duplicate')) {
           gosterToast('Bu slug zaten kullanılıyor!', 'uyari');
         } else {
-          throw error;
+          throw new Error(result.error);
         }
         return;
       }
@@ -207,12 +221,17 @@ export default function SuperAdminPanel() {
         iletisim_email: duzenlenen.iletisim_email || null,
         iletisim_telefon: duzenlenen.iletisim_telefon || null,
       };
-      const { error } = await supabase.from('restoranlar').update(updateData).eq('id', duzenlenen.id);
-      if (error) {
-        if (error.message.includes('duplicate')) {
+      const res = await fetch('/api/superadmin/restoranlar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operation: 'update', data: { id: duzenlenen.id, ...updateData } }),
+      });
+      const result = await res.json();
+      if (!result.success) {
+        if (result.error?.includes('duplicate')) {
           gosterToast('Bu slug zaten kullanılıyor!', 'uyari');
         } else {
-          throw error;
+          throw new Error(result.error);
         }
         return;
       }
@@ -229,24 +248,41 @@ export default function SuperAdminPanel() {
     try {
       const { data: ayarlar } = await supabase.from('ayarlar').select('logo_url').eq('restoran_id', silinecekRestoran.id).single();
       if (ayarlar?.logo_url) {
-        await storageDenSil(ayarlar.logo_url);
+        await storageSil(ayarlar.logo_url);
       }
 
       const { data: urunler } = await supabase.from('urunler').select('resim_url').eq('restoran_id', silinecekRestoran.id);
       if (urunler) {
         for (const urun of urunler) {
           if (urun.resim_url) {
-            await storageDenSil(urun.resim_url);
+            await storageSil(urun.resim_url);
           }
         }
       }
 
-      await supabase.from('ayarlar').delete().eq('restoran_id', silinecekRestoran.id);
-      await supabase.from('kategoriler').delete().eq('restoran_id', silinecekRestoran.id);
-      await supabase.from('urunler').delete().eq('restoran_id', silinecekRestoran.id);
+      await fetch('/api/admin/ayarlar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restoran_id: silinecekRestoran.id, operation: 'delete' }),
+      });
+      await fetch('/api/admin/kategoriler', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restoran_id: silinecekRestoran.id, operation: 'deleteByRestoran' }),
+      });
+      await fetch('/api/admin/urunler', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restoran_id: silinecekRestoran.id, operation: 'deleteByRestoran' }),
+      });
 
-      const { error } = await supabase.from('restoranlar').delete().eq('id', silinecekRestoran.id);
-      if (error) throw error;
+      const delRes = await fetch('/api/superadmin/restoranlar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operation: 'delete', data: { id: silinecekRestoran.id } }),
+      });
+      const delResult = await delRes.json();
+      if (!delResult.success) throw new Error(delResult.error);
       setSilinecekRestoran(null);
       restoranlariGetir();
     } catch (error: any) {
@@ -265,33 +301,57 @@ export default function SuperAdminPanel() {
       const { data: kaynakAyarlar } = await supabase.from('ayarlar').select('*').eq('restoran_id', kopyalanacakKaynak.id).single();
       if (kaynakAyarlar) {
         const { id: _, ...ayarlarVerisi } = kaynakAyarlar;
-        await supabase.from('ayarlar').upsert({
-          ...ayarlarVerisi,
-          restoran_id: kopyalanacakHedef.id,
-        }, { onConflict: 'restoran_id' });
+        await fetch('/api/admin/ayarlar', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ restoran_id: kopyalanacakHedef.id, operation: 'upsert', data: ayarlarVerisi }),
+        });
       }
 
       const { data: kaynakKategoriler } = await supabase.from('kategoriler').select('*').eq('restoran_id', kopyalanacakKaynak.id);
       if (kaynakKategoriler && kaynakKategoriler.length > 0) {
-        await supabase.from('kategoriler').delete().eq('restoran_id', kopyalanacakHedef.id);
+        await fetch('/api/admin/kategoriler', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ restoran_id: kopyalanacakHedef.id, operation: 'deleteByRestoran' }),
+        });
 
         for (const kat of kaynakKategoriler) {
           const { id: _, ...katVerisi } = kat;
-          await supabase.from('kategoriler').insert({
-            ...katVerisi,
-            restoran_id: kopyalanacakHedef.id,
+          await fetch('/api/admin/kategoriler', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              restoran_id: kopyalanacakHedef.id,
+              operation: 'insert',
+              data: { ...katVerisi, restoran_id: kopyalanacakHedef.id },
+            }),
           });
         }
 
         const { data: kaynakUrunler } = await supabase.from('urunler').select('*').eq('restoran_id', kopyalanacakKaynak.id);
         if (kaynakUrunler && kaynakUrunler.length > 0) {
-          await supabase.from('urunler').delete().eq('restoran_id', kopyalanacakHedef.id);
+          await fetch('/api/admin/urunler', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ restoran_id: kopyalanacakHedef.id, operation: 'deleteByRestoran' }),
+          });
 
           const urunInsertler = kaynakUrunler.map(urun => {
             const { id: _, ...urunVerisi } = urun;
             return { ...urunVerisi, restoran_id: kopyalanacakHedef.id };
           });
-          await supabase.from('urunler').insert(urunInsertler);
+          for (const urunVerisi of urunInsertler) {
+            await fetch('/api/admin/urunler', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                restoran_id: kopyalanacakHedef.id,
+                operation: 'insert',
+                data: urunVerisi,
+              }),
+            });
+          }
         }
       }
 
@@ -307,8 +367,13 @@ export default function SuperAdminPanel() {
 
   const aktiflikDegistir = async (r: Restoran) => {
     try {
-      const { error } = await supabase.from('restoranlar').update({ aktif: !r.aktif }).eq('id', r.id);
-      if (error) throw error;
+      const res = await fetch('/api/superadmin/restoranlar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operation: 'update', data: { id: r.id, aktif: !r.aktif } }),
+      });
+      const result = await res.json();
+      if (!result.success) throw new Error(result.error);
       restoranlariGetir();
     } catch (error: any) {
       gosterToast('Güncelleme hatası: ' + error.message, 'hata');
@@ -318,10 +383,19 @@ export default function SuperAdminPanel() {
   const vitrinDegistir = async (r: Restoran) => {
     try {
       if (!r.vitrin) {
-        await supabase.from('restoranlar').update({ vitrin: false }).neq('id', r.id);
+        await fetch('/api/superadmin/restoranlar', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ operation: 'updateByFilter', data: { vitrin: false }, filters: { neq: r.id } }),
+        });
       }
-      const { error } = await supabase.from('restoranlar').update({ vitrin: !r.vitrin }).eq('id', r.id);
-      if (error) throw error;
+      const res = await fetch('/api/superadmin/restoranlar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operation: 'update', data: { id: r.id, vitrin: !r.vitrin } }),
+      });
+      const result = await res.json();
+      if (!result.success) throw new Error(result.error);
       restoranlariGetir();
     } catch (error: any) {
       gosterToast('Vitrin güncelleme hatası: ' + error.message, 'hata');
@@ -585,8 +659,8 @@ export default function SuperAdminPanel() {
                     <div key={r.id} className="bg-dark-card border border-dark-border rounded-2xl p-4 space-y-3">
                       <div className="flex items-center gap-4">
                         {r.logo_url ? (
-                          <div className="w-14 h-14 rounded-full overflow-hidden flex-shrink-0 img-circle-shadow">
-                            <img src={r.logo_url} alt={r.ad} className="w-full h-full object-cover" />
+                          <div className="w-14 h-14 rounded-xl overflow-hidden flex-shrink-0 bg-white/10">
+                            <img src={r.logo_url} alt={r.ad} className="w-full h-full object-contain p-1" />
                           </div>
                         ) : (
                           <div className="w-14 h-14 rounded-full bg-dark-surface flex items-center justify-center text-xl flex-shrink-0 border border-dark-border">

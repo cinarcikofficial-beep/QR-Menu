@@ -444,8 +444,8 @@ export default function MusteriMenusu() {
             </div>
           </div>
           {ayarlar?.logo_url && (
-            <div className="w-24 h-24 mx-auto rounded-full overflow-hidden img-circle-shadow relative" style={{ boxShadow: `0 0 20px ${dizayn.goldBg}` }}>
-              <Image src={ayarlar.logo_url} alt="Logo" fill className="object-cover" sizes="96px" />
+            <div className="w-28 h-28 mx-auto rounded-2xl overflow-hidden relative bg-white/10 backdrop-blur-sm" style={{ boxShadow: `0 4px 24px ${dizayn.goldBg}` }}>
+              <Image src={ayarlar.logo_url} alt="Logo" fill className="object-contain p-2" sizes="112px" />
             </div>
           )}
           <div>

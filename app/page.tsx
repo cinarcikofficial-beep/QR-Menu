@@ -66,8 +66,8 @@ export default function AnaSayfa() {
                 className="group flex items-center gap-4 bg-dark-card border border-dark-border rounded-2xl p-5 transition-all duration-300 hover:border-gold/30 card-glow"
               >
                 {r.logo_url ? (
-                  <div className="w-16 h-16 rounded-full overflow-hidden flex-shrink-0 img-circle-shadow">
-                    <img src={r.logo_url} alt={r.ad} className="w-full h-full object-cover" />
+                  <div className="w-16 h-16 rounded-xl overflow-hidden flex-shrink-0 bg-white/10">
+                    <img src={r.logo_url} alt={r.ad} className="w-full h-full object-contain p-1" />
                   </div>
                 ) : (
                   <div className="w-16 h-16 rounded-full bg-dark-surface flex items-center justify-center text-2xl flex-shrink-0">
