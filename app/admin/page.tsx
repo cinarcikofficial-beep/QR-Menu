@@ -1087,16 +1087,21 @@ export default function SuperAdminPanel() {
 
       {/* 🔔 TOAST */}
       {toast && (
-        <div className="fixed bottom-6 right-6 z-[9999] animate-fade-in-up">
-          <div className={`flex items-center gap-3 px-5 py-3 rounded-2xl shadow-2xl border backdrop-blur-sm ${
+        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-[9999] animate-fade-in-up" onClick={() => setToast(null)}>
+          <div className={`flex flex-col items-center gap-3 px-8 py-6 rounded-3xl shadow-2xl border max-w-sm mx-4 ${
             toast.tur === 'basari' ? 'bg-green-50 border-green-200 text-green-800' :
             toast.tur === 'hata' ? 'bg-red-50 border-red-200 text-red-800' :
             'bg-amber-50 border-amber-200 text-amber-800'
-          }`}>
-            <span className="text-lg">
+          }`} onClick={e => e.stopPropagation()}>
+            <span className="text-4xl">
               {toast.tur === 'basari' ? '✅' : toast.tur === 'hata' ? '❌' : '⚠️'}
             </span>
-            <span className="text-xs font-bold">{toast.mesaj}</span>
+            <span className="text-sm font-black text-center leading-relaxed">{toast.mesaj}</span>
+            <button onClick={() => setToast(null)} className={`mt-2 text-xs font-bold px-6 py-2 rounded-xl transition-all ${
+              toast.tur === 'basari' ? 'bg-green-500 text-white hover:bg-green-600' :
+              toast.tur === 'hata' ? 'bg-red-500 text-white hover:bg-red-600' :
+              'bg-amber-500 text-white hover:bg-amber-600'
+            }`}>TAMAM</button>
           </div>
         </div>
       )}
