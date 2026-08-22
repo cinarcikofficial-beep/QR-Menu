@@ -434,14 +434,14 @@ export default function AdminPaneli() {
 
     try {
       // Listedeki tüm elemanları 1'den başlayarak sırayla veritabanında güncelliyoruz.
-      const tumGuncellemeler = yeniListe.map((item, idx) => {
-        return supabase
-          .from('kategoriler')
-          .update({ sira: idx + 1 })
-          .eq('id', item.id);
+      const items = yeniListe.map((item, idx) => ({ id: item.id, sira: idx + 1 }));
+      const res = await fetch('/api/admin/kategoriler', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restoran_id: restoranId, operation: 'bulkUpdate', items }),
       });
-
-      await Promise.all(tumGuncellemeler);
+      const result = await res.json();
+      if (!result.success) throw new Error(result.error);
       await veriGetir();
     } catch (error: any) {
       gosterToast('Sıralama güncellenirken hata oluştu: ' + (error.message || 'Bilinmeyen hata'), 'hata');
