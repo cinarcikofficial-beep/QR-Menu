@@ -60,9 +60,9 @@ export default function AdminPaneli() {
   }, []);
 
   // ❓ ONAY MODALİ
-  const [onayModal, setOnayModal] = useState<{ mesaj: string; onay: () => void } | null>(null);
+  const [onayModal, setOnayModal] = useState<{ mesaj: string; onay: () => void; iptal: () => void } | null>(null);
   const onayIste = useCallback((mesaj: string) => new Promise<boolean>((resolve) => {
-    setOnayModal({ mesaj, onay: () => { setOnayModal(null); resolve(true); } });
+    setOnayModal({ mesaj, onay: () => { setOnayModal(null); resolve(true); }, iptal: () => { setOnayModal(null); resolve(false); } });
   }), []);
 
   // 📝 GENEL AYARLAR STATE'İ
@@ -154,15 +154,17 @@ export default function AdminPaneli() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            restoran_id: id,
             operation: 'insert',
-            restoran_adi: restoranAd || '',
-            goster_website: true,
-            goster_instagram: true,
-            goster_facebook: true,
-            goster_location: true,
-            goster_adress: true,
-            goster_google_yorum: true,
+            restoran_id: id,
+            data: {
+              restoran_adi: restoranAd || '',
+              goster_website: true,
+              goster_instagram: true,
+              goster_facebook: true,
+              goster_location: true,
+              goster_adress: true,
+              goster_google_yorum: true,
+            },
           }),
         });
         const insertResult = await insertRes.json();
@@ -189,7 +191,8 @@ export default function AdminPaneli() {
 
       const { data: urunData } = await supabase.from('urunler').select('*').eq('restoran_id', id).order('sira', { ascending: true });
       if (urunData) setUrunler(urunData);
-    } catch (error) {
+    } catch (error: any) {
+      console.error('Veri getirme hatası:', error);
     }
     setLoading(false);
   };
@@ -268,13 +271,13 @@ export default function AdminPaneli() {
       const saveRes = await fetch('/api/admin/ayarlar', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...ayarlar, restoran_id: restoranId, operation: 'upsert' }),
+        body: JSON.stringify({ operation: 'upsert', restoran_id: restoranId, data: ayarlar }),
       });
       const saveResult = await saveRes.json();
       if (!saveResult.success) throw new Error(saveResult.error);
       gosterToast('Tüm değişiklikler başarıyla kaydedildi!');
-    } catch (error) {
-      gosterToast('Ayarlar kaydedilirken hata oluştu.', 'hata');
+    } catch (error: any) {
+      gosterToast('Ayarlar kaydedilirken hata oluştu: ' + (error.message || 'Bilinmeyen hata'), 'hata');
     }
   };
 
@@ -282,6 +285,7 @@ export default function AdminPaneli() {
   const kategoriEkle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!yeniKategoriAd.trim()) return;
+    if (!restoranId) { gosterToast('Restoran bulunamadı.', 'hata'); return; }
     try {
       const yeniSira = kategoriler.length + 1;
       const res = await fetch('/api/admin/kategoriler', {
@@ -293,8 +297,9 @@ export default function AdminPaneli() {
       if (!result.success) throw new Error(result.error);
       setYeniKategoriAd('');
       veriGetir();
-    } catch (error) {
-      gosterToast('Kategori eklenemedi.', 'hata');
+      gosterToast('Kategori başarıyla eklendi!');
+    } catch (error: any) {
+      gosterToast('Kategori eklenemedi: ' + (error.message || 'Bilinmeyen hata'), 'hata');
     }
   };
 
@@ -345,8 +350,8 @@ export default function AdminPaneli() {
 
       setDuzenlenenKategori(null);
       await veriGetir();
-    } catch (error) {
-      gosterToast('Kategori güncellenirken hata oluştu.', 'hata');
+    } catch (error: any) {
+      gosterToast('Kategori güncellenirken hata oluştu: ' + (error.message || 'Bilinmeyen hata'), 'hata');
     }
   };
 
@@ -410,8 +415,8 @@ export default function AdminPaneli() {
       }
 
       veriGetir();
-    } catch (error) {
-      gosterToast('Kategori silinemedi.', 'hata');
+    } catch (error: any) {
+      gosterToast('Kategori silinemedi: ' + (error.message || 'Bilinmeyen hata'), 'hata');
     }
   };
 
@@ -438,8 +443,8 @@ export default function AdminPaneli() {
 
       await Promise.all(tumGuncellemeler);
       await veriGetir();
-    } catch (error) {
-      gosterToast('Sıralama güncellenirken hata oluştu.', 'hata');
+    } catch (error: any) {
+      gosterToast('Sıralama güncellenirken hata oluştu: ' + (error.message || 'Bilinmeyen hata'), 'hata');
     }
   };
 
@@ -477,8 +482,8 @@ export default function AdminPaneli() {
       setYeniUrun({ ad: '', fiyat: '', katagori: '', resim_url: '', aciklama: '', sira: 0, stokta: true });
       veriGetir();
       gosterToast('Yeni ürün menüye eklendi!');
-    } catch (error) {
-      gosterToast('Ürün eklenirken hata oluştu.', 'hata');
+    } catch (error: any) {
+      gosterToast('Ürün eklenirken hata oluştu: ' + (error.message || 'Bilinmeyen hata'), 'hata');
     }
   };
 
@@ -497,8 +502,8 @@ export default function AdminPaneli() {
       const delResult = await delRes.json();
       if (!delResult.success) throw new Error(delResult.error);
       veriGetir();
-    } catch (error) {
-      gosterToast('Ürün silinemedi.', 'hata');
+    } catch (error: any) {
+      gosterToast('Ürün silinemedi: ' + (error.message || 'Bilinmeyen hata'), 'hata');
     }
   };
 
@@ -538,8 +543,8 @@ export default function AdminPaneli() {
       setDuzenlenenUrun(null);
       veriGetir();
       gosterToast('Ürün güncellendi!');
-    } catch (error) {
-      gosterToast('Ürün güncellenemedi.', 'hata');
+    } catch (error: any) {
+      gosterToast('Ürün güncellenemedi: ' + (error.message || 'Bilinmeyen hata'), 'hata');
     }
   };
 
@@ -558,24 +563,27 @@ export default function AdminPaneli() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          operation: 'upsert',
           restoran_id: restoranId,
-          restoran_adi: '',
-          alt_baslik: '',
-          hosgeldiniz_baslik: '',
-          hosgeldiniz_metin: '',
-          logo_url: '',
-          website: '',
-          instagram: '',
-          facebook: '',
-          location: '',
-          adress: '',
-          google_yorum_url: '',
-          goster_website: true,
-          goster_instagram: true,
-          goster_facebook: true,
-          goster_location: true,
-          goster_adress: true,
-          goster_google_yorum: true,
+          data: {
+            restoran_adi: '',
+            alt_baslik: '',
+            hosgeldiniz_baslik: '',
+            hosgeldiniz_metin: '',
+            logo_url: '',
+            website: '',
+            instagram: '',
+            facebook: '',
+            location: '',
+            adress: '',
+            google_yorum_url: '',
+            goster_website: true,
+            goster_instagram: true,
+            goster_facebook: true,
+            goster_location: true,
+            goster_adress: true,
+            goster_google_yorum: true,
+          },
         }),
       });
       const dbResult = await dbRes.json();
@@ -600,8 +608,8 @@ export default function AdminPaneli() {
         goster_google_yorum: true,
       });
       gosterToast('Ayarlar sıfırlandı!');
-    } catch (error) {
-      gosterToast('Sıfırlama hatası.', 'hata');
+    } catch (error: any) {
+      gosterToast('Sıfırlama hatası: ' + (error.message || 'Bilinmeyen hata'), 'hata');
     }
   };
 
@@ -617,8 +625,8 @@ export default function AdminPaneli() {
       if (!result.success) throw new Error(result.error);
       setKategoriler([]);
       gosterToast('Tüm kategoriler silindi!');
-    } catch (error) {
-      gosterToast('Sıfırlama hatası.', 'hata');
+    } catch (error: any) {
+      gosterToast('Sıfırlama hatası: ' + (error.message || 'Bilinmeyen hata'), 'hata');
     }
   };
 
@@ -639,8 +647,8 @@ export default function AdminPaneli() {
       if (!result.success) throw new Error(result.error);
       setUrunler([]);
       gosterToast('Tüm ürünler silindi!');
-    } catch (error) {
-      gosterToast('Sıfırlama hatası.', 'hata');
+    } catch (error: any) {
+      gosterToast('Sıfırlama hatası: ' + (error.message || 'Bilinmeyen hata'), 'hata');
     }
   };
 
@@ -658,8 +666,8 @@ export default function AdminPaneli() {
       });
 
       await veriGetir();
-    } catch (error) {
-      gosterToast('Sıralama güncellenirken hata oluştu.', 'hata');
+    } catch (error: any) {
+      gosterToast('Sıralama güncellenirken hata oluştu: ' + (error.message || 'Bilinmeyen hata'), 'hata');
     }
   };
 
@@ -685,8 +693,8 @@ export default function AdminPaneli() {
 
       await veriGetir();
       gosterToast('Tüm ürünler sıralandı!');
-    } catch (error) {
-      gosterToast('Sıralama güncellenirken hata oluştu.', 'hata');
+    } catch (error: any) {
+      gosterToast('Sıralama güncellenirken hata oluştu: ' + (error.message || 'Bilinmeyen hata'), 'hata');
     }
   };
 
@@ -1335,7 +1343,7 @@ export default function AdminPaneli() {
               <p className="text-sm font-bold text-slate-800">{onayModal.mesaj}</p>
             </div>
             <div className="flex gap-3">
-              <button onClick={() => setOnayModal(null)} className="flex-1 bg-slate-100 text-slate-600 font-bold text-xs py-3 rounded-xl hover:bg-slate-200 transition-all">
+              <button onClick={onayModal.iptal} className="flex-1 bg-slate-100 text-slate-600 font-bold text-xs py-3 rounded-xl hover:bg-slate-200 transition-all">
                 İPTAL
               </button>
               <button onClick={onayModal.onay} className="flex-1 bg-red-500 text-white font-bold text-xs py-3 rounded-xl hover:bg-red-600 transition-all">
