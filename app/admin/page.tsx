@@ -1,9 +1,10 @@
 'use client';
-import { useEffect, useState, useCallback } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { QRCodeSVG } from 'qrcode.react';
+import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { DIZAYNLAR, DizaynTuru } from '@/lib/dizayn';
-import Link from 'next/link';
 
 async function storageSil(url: string | null): Promise<void> {
   if (!url) return;
@@ -71,6 +72,10 @@ export default function SuperAdminPanel() {
   const [kopyalanacakHedef, setKopyalanacakHedef] = useState<Restoran | null>(null);
   const [kopyalaniyor, setKopyalaniyor] = useState(false);
   const [onizlemeDizayn, setOnizlemeDizayn] = useState<DizaynTuru | null>(null);
+
+  const [qrGoster, setQrGoster] = useState<Restoran | null>(null);
+  const [emailGonderiyor, setEmailGonderiyor] = useState(false);
+  const [emailAdres, setEmailAdres] = useState('');
 
   const [temizlikGoster, setTemizlikGoster] = useState(false);
   const [kullanilmayanDosya, setKullanilmayanDosya] = useState(0);
@@ -153,6 +158,58 @@ export default function SuperAdminPanel() {
       .replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c')
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '');
+  };
+
+  const svgToBase64Png = (): Promise<string> => {
+    return new Promise((resolve) => {
+      const svg = document.querySelector('#qr-code-svg svg');
+      if (!svg) { resolve(''); return; }
+      const svgData = new XMLSerializer().serializeToString(svg);
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      const img = new Image();
+      img.onload = () => {
+        canvas.width = img.width;
+        canvas.height = img.height;
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0);
+        }
+        resolve(canvas.toDataURL('image/png'));
+      };
+      img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svgData)));
+    });
+  };
+
+  const emailGonder = async () => {
+    if (!emailAdres.trim() || !qrGoster) return;
+    setEmailGonderiyor(true);
+    try {
+      const qrBase64 = await svgToBase64Png();
+      const res = await fetch('/api/email/gonder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to: emailAdres.trim(),
+          restoranAd: qrGoster.ad,
+          slug: qrGoster.slug,
+          qrBase64,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        gosterToast('Email QR kod ile birlikte gönderildi!');
+        setEmailAdres('');
+        setQrGoster(null);
+      } else {
+        gosterToast('Email gönderilemedi: ' + (data.error || 'Bilinmeyen hata'), 'hata');
+      }
+    } catch {
+      gosterToast('Email gönderilirken bir hata oluştu', 'hata');
+    } finally {
+      setEmailGonderiyor(false);
+    }
   };
 
   const restoranEkle = async (e: React.FormEvent) => {
@@ -740,6 +797,13 @@ export default function SuperAdminPanel() {
                         </button>
 
                         <button
+                          onClick={() => setQrGoster(r)}
+                          className="font-bold text-[10px] px-3 py-1.5 rounded-lg border bg-dark-surface border-dark-border text-neutral-400 hover:text-green-400 hover:border-green-500/30 transition-all"
+                        >
+                          📱 QR Kod
+                        </button>
+
+                        <button
                           onClick={() => setSilinecekRestoran(r)}
                           className="font-bold text-[10px] px-3 py-1.5 rounded-lg border bg-red-950/30 border-red-900/50 text-red-400 hover:bg-red-950/50 transition-all ml-auto"
                         >
@@ -1081,6 +1145,96 @@ export default function SuperAdminPanel() {
                 </button>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {qrGoster && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-dark-card border border-dark-border w-full max-w-sm rounded-2xl p-6 space-y-4 relative">
+            <button
+              onClick={() => setQrGoster(null)}
+              className="absolute top-4 right-4 text-neutral-500 hover:text-white text-lg"
+            >
+              ✕
+            </button>
+
+            <div className="text-center space-y-3">
+              <h3 className="font-heading text-base font-bold text-white uppercase">📱 QR Kod</h3>
+              <p className="text-[10px] text-neutral-500 font-medium">{qrGoster.ad} menü linki</p>
+            </div>
+
+            <div className="bg-white p-4 rounded-xl flex items-center justify-center" id="qr-code-svg">
+              <QRCodeSVG
+                value={`https://qr-menu-gold-delta.vercel.app/${qrGoster.slug}`}
+                size={200}
+                level="H"
+                includeMargin={false}
+              />
+            </div>
+
+            <div className="text-center">
+              <p className="text-[9px] text-neutral-500 font-mono break-all bg-dark-surface px-3 py-2 rounded-lg border border-dark-border">
+                https://qr-menu-gold-delta.vercel.app/{qrGoster.slug}
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <button
+                onClick={() => {
+                  const svg = document.querySelector('#qr-code-svg svg');
+                  if (!svg) return;
+                  const svgData = new XMLSerializer().serializeToString(svg);
+                  const canvas = document.createElement('canvas');
+                  const ctx = canvas.getContext('2d');
+                  const img = new Image();
+                  img.onload = () => {
+                    canvas.width = img.width;
+                    canvas.height = img.height;
+                    if (ctx) {
+                      ctx.fillStyle = '#ffffff';
+                      ctx.fillRect(0, 0, canvas.width, canvas.height);
+                      ctx.drawImage(img, 0, 0);
+                    }
+                    const link = document.createElement('a');
+                    link.download = `${qrGoster.slug}-qr-kod.png`;
+                    link.href = canvas.toDataURL('image/png');
+                    link.click();
+                  };
+                  img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svgData)));
+                }}
+                className="w-full bg-gold text-dark font-bold text-xs py-3 rounded-xl hover:bg-gold-light transition-all uppercase tracking-wide"
+              >
+                ⬇️ QR Kodu İndir
+              </button>
+
+              <div className="grid grid-cols-2 gap-2">
+                <a
+                  href={`https://wa.me/?text=${encodeURIComponent(`${qrGoster.ad} menümüzü buradan inceleyebilirsiniz:\nhttps://qr-menu-gold-delta.vercel.app/${qrGoster.slug}`)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="bg-green-600 hover:bg-green-700 text-white font-bold text-[10px] py-3 rounded-xl transition-all uppercase tracking-wide text-center"
+                >
+                  📲 WhatsApp
+                </a>
+                <div className="flex flex-col gap-1.5">
+                  <input
+                    type="email"
+                    value={emailAdres}
+                    onChange={e => setEmailAdres(e.target.value)}
+                    placeholder="E-posta adresi"
+                    className="w-full bg-dark-surface border border-dark-border p-2 rounded-xl text-[10px] font-medium text-white focus:outline-gold/50"
+                  />
+                  <button
+                    onClick={emailGonder}
+                    disabled={!emailAdres.trim() || emailGonderiyor}
+                    className="bg-blue-600 hover:bg-blue-700 disabled:bg-neutral-700 disabled:text-neutral-500 text-white font-bold text-[10px] py-3 rounded-xl transition-all uppercase tracking-wide"
+                  >
+                    {emailGonderiyor ? 'Gönderiliyor...' : '✉️ Email Gönder'}
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}
